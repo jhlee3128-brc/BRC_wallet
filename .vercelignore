@@ -11,7 +11,10 @@ dist/
 *.spec
 run.bat
 run.sh
+run.command
 launch_gui.sh
+build.bat
+build.sh
 
 # Environment & Secrets
 .env
