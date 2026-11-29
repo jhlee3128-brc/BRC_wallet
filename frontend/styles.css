@@ -254,6 +254,10 @@ html, body {
 .cyber-textarea {
   padding: 8px 12px;
   height: auto;
+  min-height: 60px;
+  max-height: 140px;
+  max-width: 100%;
+  resize: vertical;
   font-family: var(--font-mono);
 }
 

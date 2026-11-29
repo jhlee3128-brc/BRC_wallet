@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BRC wallet — Watch-Only Bitcoin</title>
   <link rel="icon" type="image/png" href="/static/icon.png?v=3" />
-  <link rel="stylesheet" href="/static/styles.css?v=42" />
+  <link rel="stylesheet" href="/static/styles.css?v=44" />
 </head>
 <body>
   <!-- Startup Splash Screen -->
@@ -647,6 +647,14 @@
                   </div>
                 </div>
 
+                <!-- Source Wallet Selector -->
+                <div style="margin-bottom:16px;">
+                  <div class="hud-micro-label">
+                    <span>출금 지갑 선택</span>
+                  </div>
+                  <select id="psbt-wallet-select" class="cyber-select" title="출금 지갑 선택"></select>
+                </div>
+
                 <!-- UTXO Selector -->
                 <div style="margin-bottom:16px;">
                   <div class="hud-micro-label">
@@ -1112,7 +1120,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/i18n.js?v=5"></script>
-  <script src="/static/app.js?v=74"></script>
+  <script src="/static/i18n.js?v=6"></script>
+  <script src="/static/app.js?v=77"></script>
 </body>
 </html>

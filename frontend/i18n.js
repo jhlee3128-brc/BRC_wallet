@@ -161,6 +161,7 @@
     "OP_RETURN 온체인 메모": { ko: "OP_RETURN 온체인 메모", en: "OP_RETURN On-Chain Memo", jp: "OP_RETURN オンチェーンメモ" },
     "블록체인에 영구 기록할 짧은 메시지 또는 SHA-256 해시 (최대 80바이트)": { ko: "최대 80바이트 메시지 또는 해시", en: "Up to 80-byte message or hash", jp: "最大80バイトのメッセージまたはハッシュ" },
     "사용할 UTXO 선택": { ko: "사용할 UTXO 선택", en: "Coin Control", jp: "使用するUTXO選択" },
+    "출금 지갑 선택": { ko: "출금 지갑 선택", en: "Source Vault", jp: "出金ウォレット選択" },
     "자동 선택": { ko: "자동 선택", en: "Auto Select", jp: "自動選択" },
     "자동 UTXO 선택 (동결 제외)": { ko: "자동 선택", en: "Auto Select", jp: "自動選択" },
     "사용 가능한 미동결 UTXO가 없습니다.": { ko: "사용 가능한 UTXO가 없습니다", en: "No spendable UTXOs available", jp: "利用可能なUTXOがありません" },

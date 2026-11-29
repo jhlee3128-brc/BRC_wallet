@@ -201,8 +201,13 @@ function updateTopbarSummary() {
         wMfpEl.className = "cyber-badge tag-Unknown";
       }
     }
-  } else if (wNameEl) {
-    wNameEl.textContent = state.activeWallet || "NO_WALLET";
+  } else {
+    if (wNameEl) wNameEl.textContent = "-";
+    if (wTypeEl) wTypeEl.textContent = "-";
+    if (wMfpEl) {
+      wMfpEl.textContent = "MFP: -";
+      wMfpEl.className = "cyber-badge";
+    }
   }
 
   const totalAllSats =
@@ -210,6 +215,75 @@ function updateTopbarSummary() {
     state.overview?.balances?.trusted_sats ??
     0;
   balEl.textContent = fmtPrimaryAmount(totalAllSats);
+}
+
+function clearDisconnectedWalletState() {
+  state.activeWallet = null;
+  state.activeWalletMeta = null;
+  state.overview = null;
+  state.transactions = [];
+  state.utxos = [];
+  state.selectedOutpoints.clear();
+  state.currentReceiveAddress = "";
+  state.flow.nodes = [];
+  state.flow.edges = [];
+  state.flow.selectedNodeId = null;
+
+  updateScanBanner(null);
+  updateTopbarSummary();
+
+  const sel = document.getElementById("wallet-select");
+  const psbtSel = document.getElementById("psbt-wallet-select");
+  if (sel) sel.innerHTML = `<option value="">(등록된 지갑 없음 — + 버튼 클릭)</option>`;
+  if (psbtSel) psbtSel.innerHTML = `<option value="">(등록된 지갑 없음 — + 버튼 클릭)</option>`;
+
+  const tBtc = document.getElementById("ov-trusted-btc");
+  const tSats = document.getElementById("ov-trusted-sats");
+  if (tBtc) tBtc.textContent = fmtBtc(0);
+  if (tSats) tSats.textContent = fmtSats(0);
+
+  const ovBody = document.getElementById("ov-portfolio-body");
+  if (ovBody) {
+    ovBody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">등록된 지갑이 없습니다.</td></tr>`;
+  }
+  const txBody = document.getElementById("tx-table-body");
+  if (txBody) {
+    txBody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:20px;">조건에 맞는 거래 내역이 없습니다.</td></tr>`;
+  }
+  const recAddr = document.getElementById("rec-display-address");
+  const recIdx = document.getElementById("rec-index-badge");
+  const recUri = document.getElementById("rec-bip21-uri");
+  const recImg = document.getElementById("rec-qr-img");
+  const recPh = document.getElementById("rec-qr-placeholder");
+  const recBody = document.getElementById("rec-addresses-body");
+  if (recAddr) recAddr.textContent = "주소 미선택";
+  if (recIdx) recIdx.textContent = "순번 #-";
+  if (recUri) recUri.textContent = "";
+  if (recImg) recImg.style.display = "none";
+  if (recPh) recPh.style.display = "flex";
+  if (recBody) {
+    recBody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:18px;">발급된 주소 내역이 없습니다.</td></tr>`;
+  }
+  const utxoBody = document.getElementById("utxo-table-body");
+  const utxoSum = document.getElementById("utxo-selected-summary");
+  if (utxoBody) {
+    utxoBody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:20px;">보유 중인 UTXO가 없습니다.</td></tr>`;
+  }
+  if (utxoSum) utxoSum.textContent = "선택됨: 0개 (0 sats)";
+  document.getElementById("utxo-coincontrol-warning")?.classList.add("hidden");
+
+  const psbtChecklist = document.getElementById("psbt-utxo-checklist");
+  const psbtCount = document.getElementById("psbt-coincontrol-count");
+  if (psbtChecklist) {
+    psbtChecklist.innerHTML = `<div style="color:var(--neon-crimson);font-size:12px;">사용 가능한 미동결 UTXO가 없습니다.</div>`;
+  }
+  if (psbtCount) psbtCount.textContent = "자동 선택";
+  document.getElementById("psbt-contamination-banner")?.classList.add("hidden");
+
+  const edgesLayer = document.getElementById("flow-edges-layer");
+  const nodesLayer = document.getElementById("flow-nodes-layer");
+  if (edgesLayer) edgesLayer.innerHTML = "";
+  if (nodesLayer) nodesLayer.innerHTML = "";
 }
 
 function updateScanBanner(scanning) {
@@ -343,8 +417,13 @@ async function loadNodeStatus() {
     document.getElementById("ov-fee-fast").textContent = data.fees?.fast ?? "--";
     document.getElementById("ov-fee-medium").textContent = data.fees?.medium ?? "--";
     document.getElementById("ov-fee-slow").textContent = data.fees?.slow ?? "--";
+
+    if (!coreOk) {
+      clearDisconnectedWalletState();
+    }
   } catch (e) {
     console.warn("Node status check failed:", e);
+    clearDisconnectedWalletState();
   }
 }
 
@@ -353,13 +432,12 @@ async function loadWallets(preferredWallet = null) {
     const data = await apiCall("/api/wallets");
     state.wallets = data.wallets || [];
     const sel = document.getElementById("wallet-select");
+    const psbtSel = document.getElementById("psbt-wallet-select");
     sel.innerHTML = "";
+    if (psbtSel) psbtSel.innerHTML = "";
 
     if (state.wallets.length === 0) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "(등록된 지갑 없음 — + 버튼 클릭)";
-      sel.appendChild(opt);
+      clearDisconnectedWalletState();
       return;
     }
 
@@ -368,6 +446,7 @@ async function loadWallets(preferredWallet = null) {
       opt.value = w.name;
       opt.textContent = `${w.display_name || w.name} [${w.mfp || "MFP 미포함"}]`;
       sel.appendChild(opt);
+      if (psbtSel) psbtSel.appendChild(opt.cloneNode(true));
     });
 
     const target =
@@ -377,6 +456,7 @@ async function loadWallets(preferredWallet = null) {
         : data.default_wallet || state.wallets[0].name);
 
     sel.value = target;
+    if (psbtSel) psbtSel.value = target;
     await selectWallet(target);
   } catch (e) {
     showToast(`지갑 목록 로드 실패: ${e.message}`, true);
@@ -392,6 +472,10 @@ async function selectWallet(walletName) {
     });
     state.activeWallet = walletName;
     state.activeWalletMeta = res.wallet;
+    const sel = document.getElementById("wallet-select");
+    const psbtSel = document.getElementById("psbt-wallet-select");
+    if (sel && sel.value !== walletName) sel.value = walletName;
+    if (psbtSel && psbtSel.value !== walletName) psbtSel.value = walletName;
     state.selectedOutpoints.clear();
     updateScanBanner(res.scanning);
     updateTopbarSummary();
@@ -469,7 +553,6 @@ async function loadOverview() {
           tr.innerHTML = `
             <td class="mono" style="font-weight:700;">
               ${escHtml(pw.display_name || pw.name)}
-              ${isCurrent ? '<span class="cyber-badge badge-cyan" style="margin-left:6px;font-size:10px;">활성</span>' : ""}
             </td>
             <td><span class="cyber-badge badge-orange">${pw.label_badge}</span></td>
             <td class="mono">${pw.mfp ? `<span class="cyber-badge badge-green">${pw.mfp}</span>` : '<span style="color:var(--text-dim);">미포함</span>'}</td>
@@ -3315,6 +3398,9 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Wallet switcher
   document.getElementById("wallet-select").addEventListener("change", (e) => {
+    selectWallet(e.target.value);
+  });
+  document.getElementById("psbt-wallet-select")?.addEventListener("change", (e) => {
     selectWallet(e.target.value);
   });
 
