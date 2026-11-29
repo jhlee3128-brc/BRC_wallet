@@ -1,0 +1,36 @@
+# Python & Virtualenv
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build / PyInstaller
+build/
+dist/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Wallet / Database / Sensitive Data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.psbt
+*.dat
+*.key
+*.pem
+
+# Logs & Runtime
+*.log
+*.pid
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/

@@ -1,0 +1,429 @@
+import hashlib
+import json
+import os
+import re
+import socket
+import sys
+from typing import Any, Dict, List, Optional, Tuple
+import requests
+from dotenv import load_dotenv
+
+from backend.db import BASE_DIR as _DATA_DIR, get_cache, set_cache
+
+if getattr(sys, "frozen", False):
+    load_dotenv(os.path.join(_DATA_DIR, ".env"))
+else:
+    load_dotenv()
+
+NODE_HOST = os.getenv("NODE_HOST", "umbrel.local")
+RPC_PORT = int(os.getenv("RPC_PORT", "8332"))
+RPC_USER = os.getenv("RPC_USER", "umbrel")
+RPC_PASS = os.getenv("RPC_PASS", "")
+ELECTRS_PORT = int(os.getenv("ELECTRS_PORT", "50001"))
+DEFAULT_WALLET = os.getenv("DEFAULT_WALLET", "my_watchonly")
+
+ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+# SLIP-132 version magic bytes
+XPUB_VERSION = b"\x04\x88\xb2\x1e"
+SLIP132_PREFIXES = {
+    "xpub": "xpub",
+    "ypub": "ypub",
+    "zpub": "zpub",
+    "Ypub": "Ypub",
+    "Zpub": "Zpub",
+}
+
+WALLET_SPECS = {
+    "bip44_legacy": {
+        "label": "레거시 (BIP44)",
+        "badge": "BIP44 Legacy",
+        "address_type": "legacy",
+        "allowed_prefixes": ["xpub"],
+        "is_multisig": False,
+        "template_recv": "pkh({key}/0/*)",
+        "template_change": "pkh({key}/1/*)",
+    },
+    "bip49_nested_segwit": {
+        "label": "네스티드 세그윗 (BIP49)",
+        "badge": "BIP49 Nested SegWit",
+        "address_type": "p2sh-segwit",
+        "allowed_prefixes": ["ypub", "xpub"],
+        "is_multisig": False,
+        "template_recv": "sh(wpkh({key}/0/*))",
+        "template_change": "sh(wpkh({key}/1/*))",
+    },
+    "bip84_native_segwit": {
+        "label": "네이티브 세그윗 (BIP84)",
+        "badge": "BIP84 Native SegWit",
+        "address_type": "bech32",
+        "allowed_prefixes": ["zpub", "xpub"],
+        "is_multisig": False,
+        "template_recv": "wpkh({key}/0/*)",
+        "template_change": "wpkh({key}/1/*)",
+    },
+    "bip86_taproot": {
+        "label": "탭루트 (BIP86)",
+        "badge": "BIP86 Taproot",
+        "address_type": "bech32m",
+        "allowed_prefixes": ["xpub"],
+        "is_multisig": False,
+        "template_recv": "tr({key}/0/*)",
+        "template_change": "tr({key}/1/*)",
+    },
+    "bip48_p2wsh_multisig": {
+        "label": "다중서명 - 네이티브 세그윗 (BIP48 P2WSH)",
+        "badge": "BIP48 P2WSH Multisig",
+        "address_type": "bech32",
+        "allowed_prefixes": ["Zpub", "xpub"],
+        "is_multisig": True,
+        "template_recv": "wsh(sortedmulti({m},{keys_0}))",
+        "template_change": "wsh(sortedmulti({m},{keys_1}))",
+    },
+    "bip48_p2sh_p2wsh_multisig": {
+        "label": "다중서명 - 네스티드 세그윗 (BIP48 P2SH-P2WSH)",
+        "badge": "BIP48 P2SH-P2WSH Multisig",
+        "address_type": "p2sh-segwit",
+        "allowed_prefixes": ["Ypub", "xpub"],
+        "is_multisig": True,
+        "template_recv": "sh(wsh(sortedmulti({m},{keys_0})))",
+        "template_change": "sh(wsh(sortedmulti({m},{keys_1})))",
+    },
+    "legacy_p2sh_multisig": {
+        "label": "다중서명 - 레거시 (P2SH)",
+        "badge": "P2SH Legacy Multisig",
+        "address_type": "legacy",
+        "allowed_prefixes": ["xpub"],
+        "is_multisig": True,
+        "template_recv": "sh(sortedmulti({m},{keys_0}))",
+        "template_change": "sh(sortedmulti({m},{keys_1}))",
+    },
+}
+
+
+def base58_decode(s: str) -> bytes:
+    num = 0
+    for char in s:
+        if char not in ALPHABET:
+            raise ValueError(f"유효하지 않은 Base58 문자입니다: {char}")
+        num = num * 58 + ALPHABET.index(char)
+    raw = num.to_bytes(82, "big")
+    payload, checksum = raw[:-4], raw[-4:]
+    expected = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    if checksum != expected:
+        raise ValueError("확장 공개키 체크섬이 올바르지 않습니다.")
+    return payload
+
+
+def base58_encode_check(payload: bytes) -> str:
+    checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
+    n = int.from_bytes(payload + checksum, "big")
+    res = ""
+    while n > 0:
+        n, r = divmod(n, 58)
+        res = ALPHABET[r] + res
+    return res
+
+
+def convert_to_xpub(ext_key: str) -> Tuple[str, str]:
+    """
+    Converts ypub / zpub / Ypub / Zpub / xpub to standard xpub (0x0488b21e).
+    Returns (xpub_str, original_prefix).
+    """
+    key = ext_key.strip()
+    prefix = key[:4]
+    if prefix not in SLIP132_PREFIXES:
+        raise ValueError(f"지원하지 않는 공개키 접두사입니다 ({prefix}). xpub, ypub, zpub, Ypub, Zpub만 허용됩니다.")
+    payload = base58_decode(key)
+    if prefix == "xpub":
+        return key, prefix
+    new_payload = XPUB_VERSION + payload[4:]
+    return base58_encode_check(new_payload), prefix
+
+
+def format_origin_and_key(xpub: str, fingerprint: str = "", derivation_path: str = "") -> str:
+    fp = (fingerprint or "").strip().lower()
+    path = (derivation_path or "").strip()
+    if not fp and not path:
+        return xpub
+    if fp and not re.fullmatch(r"[0-9a-f]{8}", fp):
+        raise ValueError("마스터 핑거프린트는 8자리 16진수(예: 73c5da0a)여야 합니다.")
+    path = path.lstrip("m/").lstrip("/").replace("'", "h")
+    if fp and path:
+        return f"[{fp}/{path}]{xpub}"
+    elif fp:
+        return f"[{fp}]{xpub}"
+    else:
+        return f"[{path}]{xpub}"
+
+
+def infer_script_type_from_key(prefix: str, derivation_path: str = "", signer_count: int = 1) -> str:
+    """
+    Infers the most likely script_type from SLIP-132 prefix, derivation path, and signer count.
+    """
+    if prefix == "zpub":
+        return "bip84_native_segwit"
+    if prefix == "ypub":
+        return "bip49_nested_segwit"
+    if prefix == "Zpub":
+        return "bip48_p2wsh_multisig"
+    if prefix == "Ypub":
+        return "bip48_p2sh_p2wsh_multisig"
+
+    p = (derivation_path or "").strip().lower().replace("'", "h")
+    if "86h" in p:
+        return "bip86_taproot"
+    if "84h" in p:
+        return "bip84_native_segwit"
+    if "49h" in p:
+        return "bip49_nested_segwit"
+    if "44h" in p:
+        return "bip44_legacy"
+    if "48h" in p:
+        if "/1h" in p:
+            return "bip48_p2sh_p2wsh_multisig"
+        return "bip48_p2wsh_multisig"
+
+    return "bip48_p2wsh_multisig" if signer_count >= 2 else "bip84_native_segwit"
+
+
+def extract_mfp_from_descriptors(descriptors: List[str]) -> str:
+    """
+    Extracts unique Master Fingerprints (8-char hex) from descriptor origin blocks, e.g. [73c5da0a/84h/0h/0h].
+    """
+    found = []
+    for d in descriptors or []:
+        for m in re.findall(r"\[([0-9a-fA-F]{8})(?:/|\])", d):
+            up = m.upper()
+            if up not in found:
+                found.append(up)
+    return ", ".join(found)
+
+
+class BitcoinRPCError(RuntimeError):
+    def __init__(self, message: str, code: int = -1):
+        super().__init__(message)
+        self.code = code
+
+
+class BitcoinRPC:
+    def __init__(self):
+        self.host = NODE_HOST
+        self.port = RPC_PORT
+        self.user = RPC_USER
+        self.password = RPC_PASS
+        self.session = requests.Session()
+        self.session.auth = (self.user, self.password)
+
+    def call(
+        self,
+        method: str,
+        params: Optional[List[Any]] = None,
+        wallet: Optional[str] = None,
+        timeout: float = 25.0,
+    ) -> Any:
+        url = f"http://{self.host}:{self.port}/"
+        if wallet:
+            url += f"wallet/{wallet}"
+        payload = {
+            "jsonrpc": "1.0",
+            "id": "cyber_watchonly",
+            "method": method,
+            "params": params if params is not None else [],
+        }
+        try:
+            res = self.session.post(url, json=payload, timeout=timeout)
+        except requests.RequestException as e:
+            raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({self.host}:{self.port}): {e}")
+        try:
+            data = res.json()
+        except Exception:
+            res.raise_for_status()
+            raise BitcoinRPCError("Bitcoin Core RPC 응답 파싱 실패")
+        if data.get("error"):
+            err = data["error"]
+            raise BitcoinRPCError(err.get("message", str(err)), err.get("code", -1))
+        return data.get("result")
+
+    def detect_wallet_meta_from_node(self, wallet_name: str) -> Dict[str, Any]:
+        """
+        Inspects `listdescriptors` on an existing node wallet to auto-detect script_type, address_type, and M-of-N.
+        """
+        try:
+            res = self.call("listdescriptors", [], wallet=wallet_name)
+            descs = [d.get("desc", "") for d in res.get("descriptors", [])]
+        except Exception:
+            descs = []
+
+        script_type = "bip84_native_segwit"
+        address_type = "bech32"
+        label_badge = "BIP84 Native SegWit"
+        is_multisig = False
+        m_req = 1
+        n_tot = 1
+
+        primary = next((d for d in descs if "/0/*" in d or "<0;1>/*" in d), descs[0] if descs else "")
+        if primary:
+            multi_match = re.search(r"sortedmulti\((\d+),([^)]+)\)", primary)
+            if multi_match:
+                is_multisig = True
+                m_req = int(multi_match.group(1))
+                n_tot = len(multi_match.group(2).split(","))
+                if primary.startswith("sh(wsh(sortedmulti("):
+                    script_type = "bip48_p2sh_p2wsh_multisig"
+                    address_type = "p2sh-segwit"
+                    label_badge = f"{m_req}-of-{n_tot} Nested Multisig"
+                elif primary.startswith("wsh(sortedmulti("):
+                    script_type = "bip48_p2wsh_multisig"
+                    address_type = "bech32"
+                    label_badge = f"{m_req}-of-{n_tot} Native Multisig"
+                else:
+                    script_type = "legacy_p2sh_multisig"
+                    address_type = "legacy"
+                    label_badge = f"{m_req}-of-{n_tot} Legacy Multisig"
+            elif primary.startswith("tr("):
+                script_type = "bip86_taproot"
+                address_type = "bech32m"
+                label_badge = "BIP86 Taproot"
+            elif primary.startswith("sh(wpkh("):
+                script_type = "bip49_nested_segwit"
+                address_type = "p2sh-segwit"
+                label_badge = "BIP49 Nested SegWit"
+            elif primary.startswith("pkh("):
+                script_type = "bip44_legacy"
+                address_type = "legacy"
+                label_badge = "BIP44 Legacy"
+            elif primary.startswith("wpkh("):
+                script_type = "bip84_native_segwit"
+                address_type = "bech32"
+                label_badge = "BIP84 Native SegWit"
+
+        return {
+            "name": wallet_name,
+            "script_type": script_type,
+            "address_type": address_type,
+            "label_badge": label_badge,
+            "is_multisig": is_multisig,
+            "m_required": m_req,
+            "n_total": n_tot,
+            "descriptors": descs[:4],
+        }
+
+
+class ElectrsClient:
+    def __init__(self):
+        self.host = NODE_HOST
+        self.port = ELECTRS_PORT
+
+    def call(self, method: str, params: Optional[List[Any]] = None, timeout: float = 8.0) -> Any:
+        payload = (
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": "cyber_electrs",
+                    "method": method,
+                    "params": params if params is not None else [],
+                }
+            )
+            + "\n"
+        )
+        with socket.create_connection((self.host, self.port), timeout=timeout) as sock:
+            sock.sendall(payload.encode("utf-8"))
+            buf = b""
+            while not buf.endswith(b"\n"):
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+        line = buf.decode("utf-8", errors="replace").splitlines()[0]
+        data = json.loads(line)
+        if data.get("error"):
+            raise RuntimeError(str(data["error"]))
+        return data.get("result")
+
+    def get_status(self) -> Dict[str, Any]:
+        try:
+            header = self.call("blockchain.headers.subscribe", timeout=4.0)
+            return {
+                "connected": True,
+                "height": header.get("height", 0),
+                "host": f"{self.host}:{self.port}",
+            }
+        except Exception as e:
+            return {
+                "connected": False,
+                "height": 0,
+                "host": f"{self.host}:{self.port}",
+                "error": str(e),
+            }
+
+    def script_hex_to_scripthash(self, script_hex: str) -> str:
+        raw = bytes.fromhex(script_hex)
+        return hashlib.sha256(raw).digest()[::-1].hex()
+
+    def address_to_scripthash(self, address: str, rpc: BitcoinRPC, script_hex: Optional[str] = None) -> str:
+        if not script_hex:
+            val = rpc.call("validateaddress", [address])
+            if not val.get("isvalid"):
+                raise ValueError(f"유효하지 않은 비트코인 주소입니다: {address}")
+            script_hex = val.get("scriptPubKey", "")
+        if not script_hex:
+            raise ValueError(f"주소에서 scriptPubKey를 추출할 수 없습니다: {address}")
+        return self.script_hex_to_scripthash(script_hex)
+
+    def get_scripthash_history(self, scripthash: str, use_cache: bool = True) -> List[Dict[str, Any]]:
+        ckey = f"sh_hist:{scripthash}"
+        if use_cache:
+            cached = get_cache(ckey, max_age_sec=30)
+            if cached is not None:
+                return cached
+        res = self.call("blockchain.scripthash.get_history", [scripthash], timeout=10.0) or []
+        set_cache(ckey, res)
+        return res
+
+    def get_decoded_tx(self, txid: str, rpc: BitcoinRPC, wallet: Optional[str] = None) -> Dict[str, Any]:
+        """
+        Fetches a decoded transaction with <0.1s SQLite cache hit.
+        Tries Bitcoin Core `getrawtransaction(txid, True)` first;
+        falls back to Electrs `blockchain.transaction.get(txid)` + Core `decoderawtransaction(raw_hex)`,
+        and enriches confirmations/blocktime if needed.
+        """
+        ckey = f"tx_dec:{txid}"
+        cached = get_cache(ckey)
+        if cached is not None and cached.get("confirmations", 0) >= 1:
+            return cached
+
+        # 1. Try Core getrawtransaction
+        try:
+            decoded = rpc.call("getrawtransaction", [txid, True])
+            if decoded and decoded.get("confirmations", 0) >= 1:
+                set_cache(ckey, decoded)
+            return decoded
+        except Exception:
+            pass
+
+        # 2. Try wallet gettransaction if it's an in-wallet transaction
+        if wallet:
+            try:
+                wtx = rpc.call("gettransaction", [txid, True, True], wallet=wallet)
+                if wtx and wtx.get("decoded"):
+                    dec = wtx["decoded"]
+                    dec["confirmations"] = wtx.get("confirmations", 0)
+                    dec["time"] = wtx.get("time") or wtx.get("timereceived")
+                    dec["blocktime"] = wtx.get("blocktime")
+                    if dec.get("confirmations", 0) >= 1:
+                        set_cache(ckey, dec)
+                    return dec
+            except Exception:
+                pass
+
+        # 3. Fallback to Electrs raw hex + Core decoderawtransaction
+        raw_hex = self.call("blockchain.transaction.get", [txid], timeout=10.0)
+        decoded = rpc.call("decoderawtransaction", [raw_hex])
+        decoded.setdefault("confirmations", 1)
+        set_cache(ckey, decoded)
+        return decoded
+
+
+rpc_client = BitcoinRPC()
+electrs_client = ElectrsClient()

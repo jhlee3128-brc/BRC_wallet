@@ -1,0 +1,1059 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BRC wallet — Watch-Only Bitcoin</title>
+  <link rel="icon" type="image/png" href="/static/icon.png?v=3" />
+  <link rel="stylesheet" href="/static/styles.css?v=42" />
+</head>
+<body>
+  <!-- Startup Splash Screen -->
+  <div id="app-splash" class="app-splash" aria-hidden="true">
+    <div class="app-splash-inner">
+      <div class="app-splash-icon">
+        <img src="/static/icon.png?v=3" alt="BRC wallet" />
+      </div>
+      <div class="app-splash-title">BRC <span>wallet</span></div>
+    </div>
+  </div>
+
+  <div class="app-layout">
+    <!-- 1. Left Fixed Sidebar (240px) -->
+    <aside class="sidebar">
+      <div class="brand-header">
+        <div class="brand-logo">
+          <div class="brand-icon"><img src="/static/icon.png?v=3" alt="BRC wallet" /></div>
+          <div>
+            <div class="brand-title">BRC <span>wallet</span></div>
+            <span class="brand-sub">Watch-Only Vault</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Wallet Switcher -->
+      <div class="wallet-switcher-box">
+        <div class="hud-micro-label">
+          <span>ACTIVE VAULT</span>
+        </div>
+        <div class="wallet-select-row">
+          <select id="wallet-select" class="cyber-select" title="활성 지갑 선택"></select>
+          <button id="btn-manage-wallets" class="btn-icon-neon" title="지갑 및 테마 설정">
+            <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- 6 Main Navigation Items (Icon + Korean Only) -->
+      <nav class="nav-menu">
+        <button class="nav-item active" data-tab="overview">
+          <svg class="svg-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+          <span>대시보드</span>
+        </button>
+        <button class="nav-item" data-tab="transactions">
+          <svg class="svg-icon" viewBox="0 0 24 24"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+          <span>거래 내역</span>
+        </button>
+        <button class="nav-item" data-tab="receive">
+          <svg class="svg-icon" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>받기</span>
+        </button>
+        <button class="nav-item" data-tab="psbt">
+          <svg class="svg-icon" viewBox="0 0 24 24"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          <span>보내기</span>
+        </button>
+        <button class="nav-item" data-tab="utxos">
+          <svg class="svg-icon" viewBox="0 0 24 24"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+          <span>UTXO 관리</span>
+        </button>
+        <button class="nav-item" data-tab="flow">
+          <svg class="svg-icon" viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="12" r="3"/><line x1="8.7" y1="7.4" x2="15.3" y2="10.6"/><line x1="8.7" y1="16.6" x2="15.3" y2="13.4"/></svg>
+          <span>UTXO Flow</span>
+        </button>
+      </nav>
+
+      <!-- Bottom Fixed Creator / License / Donate Panel -->
+      <div class="sidebar-status-footer">
+        <div class="sidebar-credit-row">
+          <span class="mono" style="font-weight:700;color:var(--text-main);">Built by BRC</span>
+          <span class="cyber-badge" title="MIT License — Provided AS-IS, without warranty or liability of any kind.">MIT · AS-IS</span>
+        </div>
+        <button id="btn-open-donate" type="button" class="cyber-btn sm" style="width:100%;margin-top:10px;justify-content:center;" onclick="openDonateModal()">
+          ⚡ Lightning Donate
+        </button>
+      </div>
+    </aside>
+
+    <!-- 2. Right Main Area -->
+    <div class="main-area">
+      <!-- Top Fixed Header Bar (64px) -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="topbar-tab-title" class="topbar-title">대시보드</h1>
+        </div>
+        <div class="topbar-right">
+          <div id="node-status-pill" class="node-status-pill" title="Umbrel 풀노드 &amp; Electrs 연결 상태">
+            <span id="node-led" class="led-dot"></span>
+            <span id="node-status-text"><span class="skeleton-line"></span></span>
+          </div>
+          <div id="btn-toggle-unit" class="balance-counter" title="전체 지갑 합산 잔액 (클릭하여 BTC / SATS 전환)">
+            <span class="balance-counter-label">ALL VAULTS</span>
+            <span id="topbar-balance-val" class="balance-counter-val">0.0000 0000 BTC</span>
+          </div>
+          <button id="btn-toggle-privacy" class="cyber-btn" title="프라이버시 스텔스 모드">
+            <svg class="svg-icon" viewBox="0 0 24 24"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+            <span>STEALTH</span>
+          </button>
+          <button id="btn-refresh-all" class="cyber-btn" title="수동 새로고침">
+            <svg class="svg-icon" viewBox="0 0 24 24"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+            <span>SYNC</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Real-time Block Scan Progress Bar -->
+      <div id="scan-progress-banner" class="scan-banner hidden">
+        <span id="scan-progress-text">블록체인 스캔 진행 중... 0.0%</span>
+        <div class="scan-progress-track">
+          <div id="scan-progress-fill" class="scan-progress-fill" style="width: 0%;"></div>
+        </div>
+      </div>
+
+      <!-- 3. Main Content Scroll Area -->
+      <main class="workspace-scroll">
+        <div class="workspace-inner">
+
+          <!-- ==================== TAB 1: OVERVIEW ==================== -->
+          <section id="tab-overview" class="tab-pane">
+            <div class="grid-3" style="margin-bottom: 16px;">
+              <!-- Confirmed Balance Card -->
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span id="ov-selected-wallet-title" class="card-title">VUALT</span>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
+                  <span id="ov-wallet-name" class="cyber-badge badge-cyan">my_watchonly</span>
+                  <span id="ov-wallet-type" class="cyber-badge">BIP84 Native SegWit</span>
+                  <span id="ov-wallet-mfp" class="cyber-badge" title="Master Fingerprint">MFP: -</span>
+                </div>
+                <div id="ov-trusted-btc" class="hero-balance">0.0000 0000 BTC</div>
+                <div id="ov-trusted-sats" class="hero-sub">0 sats</div>
+              </div>
+
+              <!-- Node & Indexer Status Card -->
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">UMBREL TELEMETRY</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:var(--text-muted);">Bitcoin Core RPC (:8332)</span>
+                    <span id="ov-core-height" class="mono"><span class="skeleton-line"></span></span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:var(--text-muted);">Electrs Indexer (:50001)</span>
+                    <span id="ov-electrs-height" class="mono"><span class="skeleton-line"></span></span>
+                  </div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;">
+                    <span style="color:var(--text-muted);">블록체인 동기화율</span>
+                    <span id="ov-sync-progress" class="mono">100.00%</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Smart Fee Rate Card -->
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">SMART FEES</span>
+                </div>
+                <div class="grid-3" style="text-align:center;gap:8px;">
+                  <div class="fee-metric-box">
+                    <div style="font-size:11px;color:var(--text-muted);">빠름 (~2블록)</div>
+                    <div id="ov-fee-fast" class="mono" style="font-size:16px;font-weight:700;margin-top:4px;">--</div>
+                    <div class="mono" style="font-size:11px;color:var(--text-muted);">sat/vB</div>
+                  </div>
+                  <div class="fee-metric-box">
+                    <div style="font-size:11px;color:var(--neon-cyan);">보통 (~6블록)</div>
+                    <div id="ov-fee-medium" class="mono" style="font-size:16px;font-weight:700;margin-top:4px;">--</div>
+                    <div class="mono" style="font-size:11px;color:var(--text-muted);">sat/vB</div>
+                  </div>
+                  <div class="fee-metric-box">
+                    <div style="font-size:11px;color:var(--text-muted);">느림 (~24블록)</div>
+                    <div id="ov-fee-slow" class="mono" style="font-size:16px;font-weight:700;margin-top:4px;">--</div>
+                    <div class="mono" style="font-size:11px;color:var(--text-muted);">sat/vB</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- All-Wallet Portfolio Summary Table -->
+            <div class="cyber-card">
+              <div class="card-header">
+                <span class="card-title">ALL REGISTERED VAULTS</span>
+              </div>
+              <div class="cyber-table-wrap">
+                <table class="cyber-table">
+                  <thead>
+                    <tr>
+                      <th>지갑 이름</th>
+                      <th>유형</th>
+                      <th>MFP</th>
+                      <th>확정 잔액 (BTC / sats)</th>
+                      <th>비중 (%)</th>
+                      <th>UTXO 수</th>
+                      <th>스캔 상태</th>
+                    </tr>
+                  </thead>
+                  <tbody id="ov-portfolio-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 2: TRANSACTIONS ==================== -->
+          <section id="tab-transactions" class="tab-pane hidden">
+            <div class="cyber-card">
+              <div class="card-header">
+                <span class="card-title">TRANSACTION HISTORY</span>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <div class="input-clear-wrap" style="width:240px;">
+                    <input id="tx-search-input" type="text" class="cyber-input" placeholder="TXID, 주소, 메모, 태그 검색..." style="height:28px;" />
+                    <button type="button" class="input-clear-btn" onclick="clearInputField('tx-search-input')" title="입력 지우기">×</button>
+                  </div>
+                  <button type="button" class="cyber-btn sm" onclick="exportTransactionsCsv()">CSV 내보내기</button>
+                </div>
+              </div>
+              <div class="cyber-table-wrap">
+                <table class="cyber-table">
+                  <thead>
+                    <tr>
+                      <th class="tx-sort-th" data-sort="timestamp" onclick="setTxSort('timestamp')" style="cursor:pointer;user-select:none;color:var(--neon-cyan);">일시 / 블록 ▼</th>
+                      <th>구분</th>
+                      <th>TXID</th>
+                      <th>출처 태그</th>
+                      <th class="tx-sort-th" data-sort="abs_sats" onclick="setTxSort('abs_sats')" style="cursor:pointer;user-select:none;">금액 (BTC)</th>
+                      <th>메모</th>
+                      <th>액션</th>
+                    </tr>
+                  </thead>
+                  <tbody id="tx-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 3: RECEIVE ==================== -->
+          <section id="tab-receive" class="tab-pane hidden">
+            <div class="receive-split">
+              <!-- Left 56%: Address Generator & Pre-Tagging -->
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">NEW DEPOSIT ADDRESS</span>
+                </div>
+
+                <div class="grid-2" style="margin-bottom:16px;">
+                  <div>
+                    <label class="hud-micro-label">출처 태그</label>
+                    <select id="rec-source-tag" class="cyber-select">
+                      <option value="Non-KYC">Non-KYC</option>
+                      <option value="KYC">KYC</option>
+                      <option value="P2P">P2P</option>
+                      <option value="Mining">Mining</option>
+                      <option value="Unknown">Unknown</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label class="hud-micro-label">메모</label>
+                    <div class="input-clear-wrap">
+                      <input id="rec-memo-input" type="text" class="cyber-input" placeholder="메모" />
+                      <button type="button" class="input-clear-btn" onclick="clearInputField('rec-memo-input')" title="입력 지우기">×</button>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="grid-2" style="margin-bottom:16px;">
+                  <div>
+                    <div class="hud-micro-label">
+                      <span>요청 금액 (선택)</span>
+                      <select id="rec-amount-unit" class="cyber-select" style="width:74px;padding:2px 6px;font-size:11px;height:22px;">
+                        <option value="BTC" selected>BTC</option>
+                        <option value="SATS">sat</option>
+                      </select>
+                    </div>
+                    <div class="input-clear-wrap">
+                      <input id="rec-amount-btc" type="number" step="0.00000001" min="0" class="cyber-input" placeholder="0.00000000" />
+                      <button type="button" class="input-clear-btn" onclick="clearInputField('rec-amount-btc')" title="입력 지우기">×</button>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:flex-end;">
+                    <button id="btn-generate-address" class="cyber-btn primary" style="width:100%;">
+                      <svg class="svg-icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                      <span>새 입금 주소 발급</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div style="background:var(--bg-input);border:1px solid var(--border-mid);border-radius:4px;padding:16px;">
+                  <div class="hud-micro-label">
+                    <span>미사용 입금 주소</span>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <span id="rec-index-badge" class="cyber-badge badge-green">순번 #-</span>
+                      <span id="rec-current-tag-badge" class="cyber-badge tag-Non-KYC">Non-KYC</span>
+                    </div>
+                  </div>
+                  <div id="rec-display-address" class="mono" style="font-size:16px;font-weight:700;color:var(--text-main);word-break:break-all;margin:8px 0 12px;">
+                    주소 미선택
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button id="btn-copy-rec-addr" class="cyber-btn sm">주소 복사</button>
+                    <button id="btn-copy-bip21" class="cyber-btn sm">BIP21 URI 복사</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right 42%: High-Contrast Cold-Wallet Compatible QR Card -->
+              <div class="cyber-card" style="display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;">
+                <div class="hud-micro-label" style="width:100%;justify-content:center;margin-bottom:12px;">
+                  <span>BIP21 QR CODE</span>
+                </div>
+                <div class="qr-neon-frame">
+                  <div class="qr-white-pad">
+                    <img id="rec-qr-img" src="" alt="QR Code" style="display:none;" />
+                    <div id="rec-qr-placeholder" class="mono" style="width:208px;height:208px;display:flex;align-items:center;justify-content:center;color:#000;font-size:11px;">
+                      NO ADDRESS
+                    </div>
+                  </div>
+                </div>
+                <div id="rec-bip21-uri" class="mono" style="font-size:11px;color:var(--text-muted);margin-top:12px;word-break:break-all;max-width:95%;"></div>
+              </div>
+            </div>
+
+            <!-- Full Width Bottom: Existing Generated Addresses Table -->
+            <div class="cyber-card">
+              <div class="card-header">
+                <span class="card-title">ADDRESS REGISTRY</span>
+              </div>
+              <div class="cyber-table-wrap">
+                <table class="cyber-table">
+                  <thead>
+                    <tr>
+                      <th>구분</th>
+                      <th>주소</th>
+                      <th>사전 출처 태그</th>
+                      <th>메모 / 라벨</th>
+                      <th>누적 입금액</th>
+                      <th>입금 횟수</th>
+                    </tr>
+                  </thead>
+                  <tbody id="rec-addresses-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 4: UTXO VAULT ==================== -->
+          <section id="tab-utxos" class="tab-pane hidden">
+            <div class="cyber-card">
+              <div class="card-header">
+                <div style="display:flex;align-items:center;gap:12px;">
+                  <span class="card-title">UTXO VAULT</span>
+                  <span id="utxo-selected-summary" class="mono" style="font-size:13px;color:var(--neon-green);">선택됨: 0개 (0 sats)</span>
+                </div>
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                  <button id="btn-open-reshape-utxos" class="cyber-btn sm">
+                    UTXO 재구성
+                  </button>
+                  <button id="btn-send-selected-utxos" class="cyber-btn sm">
+                    선택한 UTXO로 송금 →
+                  </button>
+                </div>
+              </div>
+
+              <div id="utxo-coincontrol-warning" class="hazard-banner hidden"></div>
+
+              <div class="cyber-table-wrap">
+                <table class="cyber-table">
+                  <thead>
+                    <tr>
+                      <th><input id="utxo-check-all" type="checkbox" title="미동결 전체 선택" /></th>
+                      <th>상태</th>
+                      <th class="utxo-sort-th" data-sort="timestamp" onclick="setUtxoSort('timestamp')" style="cursor:pointer;user-select:none;color:var(--neon-cyan);">일시 / 블록 ▼</th>
+                      <th>Outpoint</th>
+                      <th>주소 / 구분</th>
+                      <th>출처 태그</th>
+                      <th>메모</th>
+                      <th class="utxo-sort-th" data-sort="sats" onclick="setUtxoSort('sats')" style="cursor:pointer;user-select:none;">금액 (sats / BTC)</th>
+                      <th>동결 / Flow</th>
+                    </tr>
+                  </thead>
+                  <tbody id="utxo-table-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 5: UTXO FLOW (NEURAL DAG) ==================== -->
+          <section id="tab-flow" class="tab-pane hidden">
+            <!-- Top Filter & Action Bar -->
+            <div class="flow-toolbar">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="flow-tx-select" class="cyber-select" style="width:270px;" title="특정 거래 계보만 집중 보기"></select>
+                <button class="cyber-btn sm primary flow-filter-btn" data-filter="ALL">전체</button>
+                <button class="cyber-btn sm flow-filter-btn" data-filter="UNSPENT">미사용 UTXO</button>
+                <button class="cyber-btn sm flow-filter-btn" data-filter="Non-KYC">Non-KYC</button>
+                <button class="cyber-btn sm flow-filter-btn" data-filter="KYC">KYC</button>
+                <button class="cyber-btn sm flow-filter-btn" data-filter="Mixed">Mixed</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="flow-focus-indicator" class="cyber-badge badge-orange hidden"></span>
+                <button id="btn-flow-clear-focus" class="cyber-btn sm hidden">전체 보기</button>
+                <button id="btn-flow-zoom-in" class="cyber-btn sm" title="확대">+</button>
+                <button id="btn-flow-zoom-out" class="cyber-btn sm" title="축소">−</button>
+                <button id="btn-flow-reset-zoom" class="cyber-btn sm">FIT</button>
+              </div>
+            </div>
+
+            <!-- 70% Interactive SVG DAG Canvas + 30% Node Inspector Terminal -->
+            <div class="flow-workspace">
+              <div id="flow-canvas-box" class="flow-canvas-box">
+                <svg id="flow-svg" class="flow-svg" xmlns="http://www.w3.org/2000/svg">
+                  <defs>
+                    <marker id="arrow-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0EA5E9" />
+                    </marker>
+                    <marker id="arrow-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+                    </marker>
+                    <marker id="arrow-magenta" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F43F5E" />
+                    </marker>
+                    <marker id="arrow-yellow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#F59E0B" />
+                    </marker>
+                    <marker id="arrow-gray" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+                    </marker>
+                  </defs>
+                  <g id="flow-viewport">
+                    <g id="flow-edges-layer"></g>
+                    <g id="flow-nodes-layer"></g>
+                  </g>
+                </svg>
+
+                <!-- Bottom HUD Legend -->
+                <div class="flow-legend-bar">
+                  <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center;">
+                    <span class="legend-item" style="color:var(--text-muted);font-weight:700;">◇ TX(육각)</span>
+                    <span class="legend-item" style="color:#D97706;"><span class="legend-swatch"></span>입금</span>
+                    <span class="legend-item" style="color:#0D9488;"><span class="legend-swatch"></span>거스름돈</span>
+                    <span class="legend-item" style="color:#10B981;"><span class="legend-swatch"></span>미사용 UTXO</span>
+                    <span class="legend-item" style="color:#E11D48;"><span class="legend-swatch"></span>동결</span>
+                    <span class="legend-item" style="color:#94A3B8;"><span class="legend-swatch"></span>외부</span>
+                    <span style="color:var(--border-mid);">|</span>
+                    <span style="color:var(--text-muted);">선:</span>
+                    <span class="legend-item" style="color:#10B981;">— Non-KYC</span>
+                    <span class="legend-item" style="color:#F43F5E;">— KYC</span>
+                    <span class="legend-item" style="color:#0EA5E9;">— P2P</span>
+                    <span class="legend-item" style="color:#F59E0B;">— Mixed</span>
+                  </div>
+                  <span style="color:var(--text-muted);">드래그: 이동 · 휠: 줌</span>
+                </div>
+              </div>
+
+              <!-- Right 30% Selected Node Inspector -->
+              <aside class="flow-inspector">
+                <div class="card-header" style="margin-bottom:4px;">
+                  <span class="card-title">NODE INSPECTOR</span>
+                </div>
+                <div id="flow-inspector-empty" style="color:var(--text-muted);font-size:13px;padding:16px 0;">
+                  노드를 선택하세요.
+                </div>
+                <div id="flow-inspector-content" class="hidden" style="display:flex;flex-direction:column;gap:12px;">
+                  <div>
+                    <div class="hud-micro-label">STATUS</div>
+                    <div id="insp-badges" style="display:flex;gap:6px;flex-wrap:wrap;"></div>
+                  </div>
+                  <div>
+                    <div class="hud-micro-label">TXID / OUTPOINT</div>
+                    <div id="insp-id" class="mono" style="font-size:11px;word-break:break-all;background:var(--bg-input);padding:8px;border:1px solid var(--border-dim);border-radius:4px;"></div>
+                  </div>
+                  <div id="insp-addr-box">
+                    <div class="hud-micro-label">ADDRESS</div>
+                    <div id="insp-address" class="mono" style="font-size:11px;word-break:break-all;background:var(--bg-input);padding:8px;border:1px solid var(--border-dim);border-radius:4px;"></div>
+                  </div>
+                  <div class="grid-2">
+                    <div>
+                      <div class="hud-micro-label">AMOUNT</div>
+                      <div id="insp-amount" class="mono" style="font-size:13px;font-weight:700;color:var(--neon-green);"></div>
+                    </div>
+                    <div>
+                      <div class="hud-micro-label">BLOCK</div>
+                      <div id="insp-confs" class="mono" style="font-size:13px;"></div>
+                    </div>
+                  </div>
+                  <div id="insp-inherited-box" class="hidden">
+                    <div class="hud-micro-label">계보 상속 출처</div>
+                    <div id="insp-inherited" class="mono" style="font-size:11px;color:var(--neon-orange);"></div>
+                  </div>
+
+                  <div style="border-top:1px solid var(--border-dim);padding-top:12px;">
+                    <label class="hud-micro-label">출처 태그</label>
+                    <select id="insp-tag-select" class="cyber-select" style="margin-bottom:8px;">
+                      <option value="Unknown">Unknown</option>
+                      <option value="Non-KYC">Non-KYC</option>
+                      <option value="KYC">KYC</option>
+                      <option value="P2P">P2P</option>
+                      <option value="Mining">Mining</option>
+                      <option value="Mixed">Mixed</option>
+                    </select>
+
+                    <label class="hud-micro-label">메모</label>
+                    <input id="insp-memo-input" type="text" class="cyber-input" placeholder="메모" style="margin-bottom:12px;" />
+
+                    <button id="btn-insp-save-meta" class="cyber-btn primary" style="width:100%;">
+                      저장 및 계보 전파
+                    </button>
+                  </div>
+
+                  <div id="insp-utxo-actions" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-dim);padding-top:12px;">
+                    <button id="btn-insp-freeze" class="cyber-btn crimson" style="width:100%;">
+                      UTXO 동결 토글
+                    </button>
+                    <button id="btn-insp-spend" class="cyber-btn primary" style="width:100%;">
+                      이 UTXO로 송금
+                    </button>
+                  </div>
+
+                  <div id="insp-trace-actions" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-dim);padding-top:12px;">
+                    <button id="btn-insp-trace-back" class="cyber-btn primary hidden" style="width:100%;">
+                      ← 이전 출처 추적
+                    </button>
+                    <button id="btn-insp-trace-fwd" class="cyber-btn primary hidden" style="width:100%;">
+                      이후 이동 추적 →
+                    </button>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </section>
+
+          <!-- ==================== TAB 6: PSBT DECK (SEND & BROADCAST) ==================== -->
+          <section id="tab-psbt" class="tab-pane hidden">
+            <!-- 3-Step Wizard Indicator -->
+            <div class="grid-3" style="margin-bottom:16px;">
+              <div id="psbt-step-ind-1" class="cyber-card" style="padding:12px 16px;border-color:var(--neon-cyan);cursor:pointer;" onclick="setPsbtStep(1)">
+                <div id="psbt-step-label-1" class="mono" style="font-size:11px;color:var(--neon-cyan);">STEP 01</div>
+                <div style="font-weight:600;font-size:13px;">미서명 PSBT 생성</div>
+              </div>
+              <div id="psbt-step-ind-2" class="cyber-card" style="padding:12px 16px;cursor:pointer;" onclick="setPsbtStep(2)">
+                <div id="psbt-step-label-2" class="mono" style="font-size:11px;color:var(--text-muted);">STEP 02</div>
+                <div style="font-weight:600;font-size:13px;">콜드월렛 내보내기 (.psbt / QR)</div>
+              </div>
+              <div id="psbt-step-ind-3" class="cyber-card" style="padding:12px 16px;cursor:pointer;" onclick="setPsbtStep(3)">
+                <div id="psbt-step-label-3" class="mono" style="font-size:11px;color:var(--text-muted);">STEP 03</div>
+                <div style="font-weight:600;font-size:13px;">서명 병합 및 브로드캐스트</div>
+              </div>
+            </div>
+
+            <div id="psbt-contamination-banner" class="hazard-banner hidden"></div>
+
+            <!-- STEP 01: Create Unsigned PSBT -->
+            <div id="psbt-step-pane-1" style="max-width:740px;margin:0 auto;">
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">CREATE UNSIGNED PSBT</span>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <button type="button" class="cyber-btn sm" onclick="resetPsbtFlow()">처음부터 다시</button>
+                  </div>
+                </div>
+
+                <div style="margin-bottom:16px;">
+                  <div class="hud-micro-label">
+                    <span>받는 주소</span>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <span id="psbt-addr-valid-badge" class="mono"></span>
+                      <button id="btn-rec-qr-scan" type="button" class="cyber-btn sm">QR 스캔</button>
+                      <button id="btn-rec-qr-img" type="button" class="cyber-btn sm">QR 이미지</button>
+                    </div>
+                  </div>
+                  <input id="psbt-recipient-qr-file" type="file" accept="image/*" class="hidden" />
+                  <div id="psbt-recipient-qr-box" class="hidden" style="margin-bottom:8px;background:var(--bg-input);border:1px solid var(--neon-cyan);border-radius:4px;padding:10px;">
+                    <div class="hud-micro-label" style="margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+                      <span style="color:var(--neon-cyan);">받는 주소 QR을 카메라에 비춰주세요</span>
+                      <div style="display:flex;gap:6px;align-items:center;">
+                        <select id="rec-camera-select" class="cyber-select camera-select" style="width:165px;padding:2px 6px;font-size:11px;height:24px;"></select>
+                        <button id="btn-rec-qr-stop" type="button" class="cyber-btn sm crimson">닫기</button>
+                      </div>
+                    </div>
+                    <video id="psbt-recipient-qr-video" autoplay playsinline style="width:100%;max-height:200px;border-radius:4px;background:#000;"></video>
+                  </div>
+                  <div class="input-clear-wrap">
+                    <input id="psbt-recipient" type="text" class="cyber-input" placeholder="bc1q... / bc1p... / 3... / 1..." />
+                    <button type="button" class="input-clear-btn" onclick="clearInputField('psbt-recipient')" title="주소 지우기">×</button>
+                  </div>
+                </div>
+
+                <div class="grid-2" style="margin-bottom:16px;">
+                  <div>
+                    <div class="hud-micro-label">
+                      <span style="display:flex;align-items:center;gap:6px;">
+                        <span>송금 금액</span>
+                        <select id="psbt-amount-unit" class="cyber-select" style="width:70px;padding:2px 6px;font-size:11px;height:22px;">
+                          <option value="BTC">BTC</option>
+                          <option value="SATS" selected>sat</option>
+                        </select>
+                      </span>
+                      <label style="cursor:pointer;color:var(--neon-cyan);">
+                        <input id="psbt-send-max" type="checkbox" /> 전액 (MAX)
+                      </label>
+                    </div>
+                    <div class="input-clear-wrap">
+                      <input id="psbt-amount" type="number" min="0" step="any" class="cyber-input" placeholder="금액 입력" />
+                      <button type="button" class="input-clear-btn" onclick="clearInputField('psbt-amount')" title="금액 지우기">×</button>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="hud-micro-label">
+                      <span>수수료율 (<span id="psbt-feerate-display" style="color:var(--neon-cyan);">6.0</span> sat/vB)</span>
+                    </div>
+                    <input id="psbt-feerate-slider" type="range" min="1" max="150" step="0.5" value="6" style="width:100%;margin-top:6px;" />
+                    <div style="display:flex;gap:6px;margin-top:6px;">
+                      <button type="button" id="btn-fee-slow" class="cyber-btn sm" onclick="applyPresetFee('slow')">느림 -- sat/vB</button>
+                      <button type="button" id="btn-fee-medium" class="cyber-btn sm" onclick="applyPresetFee('medium')">보통 -- sat/vB</button>
+                      <button type="button" id="btn-fee-fast" class="cyber-btn sm" onclick="applyPresetFee('fast')">빠름 -- sat/vB</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Optional OP_RETURN On-chain Message -->
+                <div style="margin-bottom:16px;">
+                  <div class="hud-micro-label">
+                    <span>OP_RETURN 온체인 메모 (선택)</span>
+                    <span id="psbt-op-return-bytes" class="mono" style="color:var(--text-muted);">0 / 80 bytes</span>
+                  </div>
+                  <div class="input-clear-wrap">
+                    <input id="psbt-op-return" type="text" class="cyber-input" placeholder="블록체인에 영구 기록할 짧은 메시지 또는 SHA-256 해시 (최대 80바이트)" />
+                    <button type="button" class="input-clear-btn" onclick="clearInputField('psbt-op-return')" title="입력 지우기">×</button>
+                  </div>
+                </div>
+
+                <!-- UTXO Selector -->
+                <div style="margin-bottom:16px;">
+                  <div class="hud-micro-label">
+                    <span>사용할 UTXO 선택</span>
+                    <span id="psbt-coincontrol-count" style="color:var(--neon-green);">자동 선택</span>
+                  </div>
+                  <div id="psbt-utxo-checklist" style="max-height:176px;overflow-y:auto;background:var(--bg-input);border:1px solid var(--border-mid);border-radius:4px;padding:8px;"></div>
+                </div>
+
+                <button id="btn-create-psbt" class="cyber-btn primary" style="width:100%;">
+                  미서명 PSBT 생성 →
+                </button>
+              </div>
+            </div>
+
+            <!-- STEP 02: Export to Cold Wallet (.psbt / QR) -->
+            <div id="psbt-step-pane-2" class="psbt-split hidden">
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">EXPORT TO COLD WALLET</span>
+                  <span id="psbt-created-fee-info" class="mono" style="font-size:11px;color:var(--neon-green);"></span>
+                </div>
+
+                <div id="psbt-created-box">
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+                    <div class="tab-pills" style="margin-bottom:0;">
+                      <button type="button" id="btn-qr-mode-ur" class="cyber-btn sm primary" onclick="setPsbtQrMode('ur')">UR QR (콜드월렛)</button>
+                      <button type="button" id="btn-qr-mode-static" class="cyber-btn sm" onclick="setPsbtQrMode('static')">Base64 QR</button>
+                    </div>
+                    <span id="psbt-ur-frame-info" class="mono" style="font-size:11px;color:var(--text-muted);"></span>
+                  </div>
+                  <div id="psbt-ur-controls" class="hidden" style="display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;margin-bottom:10px;">
+                    <button type="button" class="cyber-btn sm ur-speed-btn" data-ms="850" onclick="setUrQrSpeed(850)">느리게</button>
+                    <button type="button" class="cyber-btn sm primary ur-speed-btn" data-ms="550" onclick="setUrQrSpeed(550)">보통</button>
+                    <button type="button" class="cyber-btn sm ur-speed-btn" data-ms="300" onclick="setUrQrSpeed(300)">빠르게</button>
+                    <button type="button" id="btn-ur-pause" class="cyber-btn sm" onclick="toggleUrQrPause()">일시정지</button>
+                    <button type="button" class="cyber-btn sm" onclick="stepUrQrFrame()">다음</button>
+                  </div>
+                  <div id="psbt-qr-container" style="display:flex;flex-direction:column;align-items:center;margin-bottom:16px;">
+                    <div style="color:var(--text-muted);font-size:13px;padding:24px 0;">먼저 STEP 01에서 미서명 PSBT를 생성하세요.</div>
+                  </div>
+
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+                    <button id="btn-download-psbt" class="cyber-btn">.psbt 파일 다운로드</button>
+                    <button id="btn-copy-psbt-b64" class="cyber-btn">Base64 복사</button>
+                    <button id="btn-copy-psbt-hex" class="cyber-btn">Hex 복사</button>
+                  </div>
+
+                  <textarea id="psbt-unsigned-b64" class="cyber-textarea" rows="3" readonly placeholder="생성된 미서명 PSBT Base64가 표시됩니다..." style="margin-bottom:16px;"></textarea>
+
+                  <div style="display:flex;justify-content:space-between;gap:8px;padding-top:12px;border-top:1px solid var(--border-dim);">
+                    <div style="display:flex;gap:8px;">
+                      <button type="button" class="cyber-btn sm" onclick="setPsbtStep(1)">← 이전 (수정)</button>
+                      <button type="button" class="cyber-btn sm" onclick="resetPsbtFlow()">처음부터 다시</button>
+                    </div>
+                    <button type="button" class="cyber-btn primary" onclick="setPsbtStep(3)">콜드월렛 서명 완료 · 다음 →</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">TRANSACTION PREVIEW</span>
+                </div>
+                <div id="psbt-preview-box-step2" style="font-size:13px;color:var(--text-muted);">
+                  입출력 미리보기 대기
+                </div>
+              </div>
+            </div>
+
+            <!-- STEP 03: Import Signed PSBT & Broadcast -->
+            <div id="psbt-step-pane-3" class="psbt-split hidden">
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">IMPORT &amp; BROADCAST</span>
+                  <div style="display:flex;gap:6px;align-items:center;">
+                    <button id="btn-psbt-qr-scan" type="button" class="cyber-btn sm">QR 스캔</button>
+                    <button id="btn-psbt-qr-img" type="button" class="cyber-btn sm">QR 이미지</button>
+                    <span id="psbt-sig-progress-badge" class="cyber-badge">대기 중</span>
+                  </div>
+                </div>
+
+                <input id="psbt-qr-file-input" type="file" accept="image/*" class="hidden" />
+                <div id="psbt-qr-scanner-box" class="hidden" style="margin-bottom:12px;background:var(--bg-input);border:1px solid var(--neon-cyan);border-radius:4px;padding:10px;">
+                  <div class="hud-micro-label" style="margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+                    <span style="color:var(--neon-cyan);">서명된 PSBT QR을 카메라에 비춰주세요</span>
+                    <div style="display:flex;gap:6px;align-items:center;">
+                      <select id="psbt-camera-select" class="cyber-select camera-select" style="width:165px;padding:2px 6px;font-size:11px;height:24px;"></select>
+                      <button id="btn-psbt-qr-stop" type="button" class="cyber-btn sm crimson">닫기</button>
+                    </div>
+                  </div>
+                  <video id="psbt-qr-video" autoplay playsinline style="width:100%;max-height:220px;border-radius:4px;background:#000;"></video>
+                  <div id="psbt-ur-progress" class="mono" style="margin-top:8px;font-size:11px;color:var(--neon-cyan);">프레임 대기 중...</div>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                  <label class="hud-micro-label">.psbt 파일 업로드 (다중서명 병합)</label>
+                  <input id="psbt-file-input" type="file" accept=".psbt,application/octet-stream,text/plain" multiple class="cyber-input" style="padding-top:6px;" />
+                </div>
+
+                <div style="margin-bottom:12px;">
+                  <label class="hud-micro-label">Base64 / Hex 붙여넣기</label>
+                  <textarea id="psbt-signed-input" class="cyber-textarea" rows="3" placeholder="cHNidP8... / 70736274ff..."></textarea>
+                </div>
+
+                <div style="display:flex;gap:8px;margin-bottom:12px;">
+                  <button id="btn-inspect-psbt" class="cyber-btn primary" style="flex:1;">
+                    병합 및 검증
+                  </button>
+                  <button id="btn-clear-signed-psbt" class="cyber-btn sm">초기화</button>
+                </div>
+
+                <div id="psbt-broadcast-box" class="hidden" style="padding-top:12px;border-top:1px solid var(--border-dim);margin-bottom:12px;">
+                  <button id="btn-broadcast-psbt" class="cyber-btn green" style="width:100%;">
+                    트랜잭션 브로드캐스트
+                  </button>
+                  <div id="psbt-broadcast-result" class="mono" style="margin-top:10px;font-size:11px;word-break:break-all;"></div>
+                </div>
+
+                <div style="display:flex;justify-content:space-between;padding-top:12px;border-top:1px solid var(--border-dim);">
+                  <button type="button" class="cyber-btn sm" onclick="setPsbtStep(2)">← 이전 (QR 내보내기)</button>
+                  <button type="button" class="cyber-btn sm" onclick="resetPsbtFlow()">처음부터 다시</button>
+                </div>
+              </div>
+
+              <div class="cyber-card">
+                <div class="card-header">
+                  <span class="card-title">TRANSACTION PREVIEW</span>
+                </div>
+                <div id="psbt-preview-box" style="font-size:13px;color:var(--text-muted);">
+                  입출력 미리보기 대기
+                </div>
+              </div>
+            </div>
+          </section>
+
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 1: ADD NEW WATCH-ONLY WALLET ==================== -->
+  <div id="modal-new-wallet" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="card-header">
+        <span class="card-title">REGISTER WATCH-ONLY VAULT</span>
+        <button id="btn-close-new-wallet" class="cyber-btn sm">닫기</button>
+      </div>
+
+      <div style="margin-bottom:16px;">
+        <label class="hud-micro-label">워치온리 지갑 이름</label>
+        <input id="nw-name" type="text" class="cyber-input" placeholder="예: 콜드월렛 / 50살 여행 / coldcard_vault" />
+      </div>
+
+      <div class="tab-pills">
+        <button id="nw-tab-easy" class="cyber-btn sm primary" onclick="switchNewWalletMode('easy')">
+          간편 등록 (확장 공개키)
+        </button>
+        <button id="nw-tab-adv" class="cyber-btn sm" onclick="switchNewWalletMode('advanced')">
+          고급 등록 (출력 디스크립터)
+        </button>
+      </div>
+
+      <!-- Mode 1: Easy Extended Pubkey -->
+      <div id="nw-pane-easy">
+        <div class="grid-2" style="margin-bottom:16px;">
+          <div>
+            <label class="hud-micro-label">지갑 종류</label>
+            <select id="nw-script-type" class="cyber-select">
+              <option value="auto" selected>자동 감지 (공개키/경로로 자동 판별)</option>
+              <option value="bip84_native_segwit">네이티브 세그윗 (BIP84 — bc1q...)</option>
+              <option value="bip86_taproot">탭루트 (BIP86 — bc1p...)</option>
+              <option value="bip49_nested_segwit">네스티드 세그윗 (BIP49 — 3...)</option>
+              <option value="bip44_legacy">레거시 (BIP44 — 1...)</option>
+              <option value="bip48_p2wsh_multisig">다중서명 - 네이티브 세그윗 (BIP48 P2WSH)</option>
+              <option value="bip48_p2sh_p2wsh_multisig">다중서명 - 네스티드 세그윗 (BIP48 P2SH-P2WSH)</option>
+              <option value="legacy_p2sh_multisig">다중서명 - 레거시 (P2SH)</option>
+            </select>
+          </div>
+          <div id="nw-multisig-m-box" class="hidden">
+            <label class="hud-micro-label">다중서명 최소 서명 수 (M)</label>
+            <input id="nw-m-required" type="number" min="1" max="15" value="2" class="cyber-input" />
+          </div>
+        </div>
+
+        <div id="nw-auto-detected-info" class="cyber-badge badge-cyan hidden" style="margin-bottom:12px;"></div>
+        <div id="nw-prefix-warning" class="hazard-banner hidden" style="margin-bottom:12px;"></div>
+
+        <!-- Inline Hardware Wallet QR Scanner -->
+        <div id="nw-qr-scanner-box" class="hidden" style="background:var(--bg-input);border:1px solid var(--neon-cyan);border-radius:4px;padding:12px;margin-bottom:12px;text-align:center;">
+          <div class="hud-micro-label" style="margin-bottom:8px;gap:6px;flex-wrap:wrap;">
+            <span id="nw-qr-scanner-title">하드월렛 QR 스캔 중...</span>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <select id="nw-camera-select" class="cyber-select camera-select" style="width:165px;padding:2px 6px;font-size:11px;height:24px;"></select>
+              <button type="button" class="cyber-btn sm crimson" onclick="stopQrScanner()">중지</button>
+            </div>
+          </div>
+          <video id="nw-qr-video" autoplay playsinline muted style="width:100%;max-height:240px;background:#000;border:1px solid var(--border-mid);"></video>
+        </div>
+        <input id="nw-qr-file-input" type="file" accept="image/*" class="hidden" />
+
+        <div id="nw-signers-container" style="display:flex;flex-direction:column;gap:12px;margin-bottom:12px;"></div>
+
+        <button id="btn-nw-add-signer" type="button" class="cyber-btn sm hidden" style="margin-bottom:12px;">
+          + 서명자 공개키 추가
+        </button>
+      </div>
+
+      <!-- Mode 2: Advanced Descriptor -->
+      <div id="nw-pane-adv" class="hidden">
+        <div style="margin-bottom:12px;">
+          <label class="hud-micro-label">멀티패스 디스크립터 (&lt;0;1&gt;/*)</label>
+          <input id="nw-multipath-desc" type="text" class="cyber-input" placeholder="wpkh([73c5da0a/84h/0h/0h]xpub.../<0;1>/*)" />
+        </div>
+        <div style="margin-bottom:12px;">
+          <label class="hud-micro-label">입금 디스크립터 (/0/*)</label>
+          <input id="nw-recv-desc" type="text" class="cyber-input" placeholder="wpkh([fingerprint/84h/0h/0h]xpub.../0/*)" />
+        </div>
+        <div style="margin-bottom:16px;">
+          <label class="hud-micro-label">거스름돈 디스크립터 (/1/*)</label>
+          <input id="nw-change-desc" type="text" class="cyber-input" placeholder="wpkh([fingerprint/84h/0h/0h]xpub.../1/*)" />
+        </div>
+      </div>
+
+      <!-- Scan Start Timestamp Selector -->
+      <div style="border-top:1px solid var(--border-dim);padding-top:16px;margin-bottom:16px;">
+        <label class="hud-micro-label">블록체인 스캔 시작 시점</label>
+        <div class="grid-3" style="margin-bottom:8px;">
+          <label class="cyber-card" style="padding:12px;cursor:pointer;">
+            <input type="radio" name="nw-scan-mode" value="now" checked />
+            <span style="font-weight:600;">새 지갑</span>
+            <div style="font-size:11px;color:var(--text-muted);">즉시 완료</div>
+          </label>
+          <label class="cyber-card" style="padding:12px;cursor:pointer;">
+            <input type="radio" name="nw-scan-mode" value="date" />
+            <span style="font-weight:600;">날짜 지정</span>
+            <div style="font-size:11px;color:var(--text-muted);">지정일 이후 스캔</div>
+          </label>
+          <label class="cyber-card" style="padding:12px;cursor:pointer;">
+            <input type="radio" name="nw-scan-mode" value="zero" />
+            <span style="font-weight:600;">전체 스캔</span>
+            <div style="font-size:11px;color:var(--text-muted);">제네시스부터 스캔</div>
+          </label>
+        </div>
+        <div id="nw-date-picker-box" class="hidden">
+          <input id="nw-scan-date" type="date" class="cyber-input" />
+        </div>
+      </div>
+
+      <button id="btn-submit-new-wallet" class="cyber-btn primary" style="width:100%;">
+        워치온리 지갑 생성 및 등록
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 2: TRANSACTION DETAIL DRAWER/MODAL ==================== -->
+  <div id="modal-tx-detail" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:860px;">
+      <div class="card-header">
+        <span class="card-title">TRANSACTION DETAILS</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-txmodal-open-flow" class="cyber-btn sm">UTXO Flow에서 보기 →</button>
+          <button id="btn-close-tx-detail" class="cyber-btn sm">닫기</button>
+        </div>
+      </div>
+      <div id="tx-detail-body"></div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 3: MANAGE WALLETS & THEME SETTINGS ==================== -->
+  <div id="modal-manage-wallets" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:840px;">
+      <div class="card-header">
+        <span class="card-title">VAULT &amp; THEME SETTINGS</span>
+        <div style="display:flex;gap:8px;">
+          <button id="btn-open-new-wallet" class="cyber-btn sm">+ 지갑 추가</button>
+          <button id="btn-close-manage-wallets" class="cyber-btn sm">닫기</button>
+        </div>
+      </div>
+
+      <div style="margin-bottom:16px;padding-bottom:16px;border-bottom:1px solid var(--border-dim);">
+        <label class="hud-micro-label">인터페이스 테마</label>
+        <select id="theme-select" class="cyber-select" onchange="if(window.applyTheme) applyTheme(this.value)">
+          <option value="cyberpunk">Cyberpunk HUD</option>
+          <option value="dawn-silk">Dawn Silk (라이트 파스텔)</option>
+          <option value="cloud-peach">Cloud Peach (웜 파스텔)</option>
+          <option value="twilight-velvet">Twilight Velvet (다크 파스텔)</option>
+        </select>
+      </div>
+
+      <div class="hud-micro-label">등록된 지갑 목록 (드래그하여 순서 변경)</div>
+      <div id="manage-wallets-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+
+      <!-- Descriptor QR Viewer Panel -->
+      <div id="manage-desc-qr-panel" class="hidden" style="margin-top:16px;padding-top:16px;border-top:1px solid var(--border-mid);">
+        <div class="card-header" style="margin-bottom:10px;">
+          <span id="manage-desc-qr-title" class="card-title" style="font-size:13px;">DESCRIPTOR QR</span>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="btn-desc-qr-coconut" class="cyber-btn sm hidden" onclick="setDescQrMode('coconut')">JSON</button>
+            <button type="button" id="btn-desc-qr-static" class="cyber-btn sm primary" onclick="setDescQrMode('static')">정적 QR</button>
+            <button type="button" id="btn-desc-qr-ur" class="cyber-btn sm" onclick="setDescQrMode('ur')">UR QR</button>
+            <button type="button" class="cyber-btn sm" onclick="closeWalletDescriptorQr()">닫기</button>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:310px 1fr;gap:16px;align-items:start;">
+          <div style="display:flex;flex-direction:column;align-items:center;gap:8px;">
+            <div style="background:#FFFFFF;padding:12px;border-radius:8px;border:1px solid var(--border-mid);">
+              <img id="manage-desc-qr-img" src="" alt="Descriptor QR" style="width:280px;height:280px;display:block;image-rendering:pixelated;" />
+            </div>
+            <div id="manage-desc-qr-status" class="mono" style="font-size:11px;color:var(--text-muted);text-align:center;"></div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="hud-micro-label">디스크립터</div>
+            <textarea id="manage-desc-qr-text" class="cyber-textarea mono" rows="6" readonly style="font-size:11.5px;"></textarea>
+            <div style="display:flex;gap:8px;">
+              <button type="button" class="cyber-btn sm" onclick="copyText(document.getElementById('manage-desc-qr-text').value, '디스크립터')">디스크립터 복사</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 4: UTXO RESHAPE (CONSOLIDATE / SPLIT) ==================== -->
+  <div id="modal-reshape-utxos" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:600px;">
+      <div class="card-header">
+        <span class="card-title">UTXO RESHAPE</span>
+        <button id="btn-close-reshape" class="cyber-btn sm">닫기</button>
+      </div>
+      <div id="reshape-summary" class="mono" style="background:var(--bg-input);border:1px solid var(--border-mid);border-radius:4px;padding:12px;margin-bottom:16px;font-size:13px;"></div>
+
+      <div class="tab-pills">
+        <button type="button" id="reshape-tab-consolidate" class="cyber-btn sm" onclick="switchReshapeMode('consolidate')">1개로 통합</button>
+        <button type="button" id="reshape-tab-equal" class="cyber-btn sm primary" onclick="switchReshapeMode('equal')">N개 균등 분할</button>
+        <button type="button" id="reshape-tab-custom" class="cyber-btn sm" onclick="switchReshapeMode('custom')">원하는 수량 분할</button>
+      </div>
+
+      <div id="reshape-pane-consolidate" class="hidden" style="margin-bottom:16px;font-size:13px;color:var(--text-muted);">
+        선택한 모든 UTXO를 내 지갑의 새 미사용 입금 주소 1개로 합칩니다.
+      </div>
+
+      <div id="reshape-pane-equal" style="margin-bottom:16px;">
+        <label class="hud-micro-label">생성할 UTXO 개수 (2 ~ 20개)</label>
+        <input id="reshape-split-count" type="number" min="2" max="20" value="2" class="cyber-input" oninput="updateReshapePreview()" />
+        <div id="reshape-equal-preview" class="mono" style="font-size:13px;color:var(--neon-green);margin-top:8px;"></div>
+      </div>
+
+      <div id="reshape-pane-custom" class="hidden" style="margin-bottom:16px;">
+        <div class="hud-micro-label">
+          <span>생성할 출력 금액 목록 (BTC)</span>
+          <button type="button" class="cyber-btn sm" onclick="addReshapeCustomRow()">+ 수량 추가</button>
+        </div>
+        <div id="reshape-custom-rows" style="display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;"></div>
+        <div id="reshape-custom-preview" class="mono" style="font-size:13px;color:var(--neon-cyan);margin-top:8px;"></div>
+      </div>
+
+      <div style="margin-bottom:16px;">
+        <div class="hud-micro-label">
+          <span>수수료율 (<span id="reshape-feerate-val" style="color:var(--neon-cyan);">6.0</span> sat/vB)</span>
+        </div>
+        <input id="reshape-feerate-slider" type="range" min="1" max="150" step="0.5" value="6" style="width:100%;" />
+      </div>
+
+      <button id="btn-submit-reshape" class="cyber-btn primary" style="width:100%;">
+        재구성 PSBT 생성 → 보내기 탭으로 이동
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 5: RBF FEE BUMP ==================== -->
+  <div id="modal-rbf" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:480px;">
+      <div class="card-header">
+        <span class="card-title">RBF FEE BUMP</span>
+        <button id="btn-close-rbf" type="button" class="cyber-btn sm">닫기</button>
+      </div>
+      <div id="rbf-txid-display" class="mono" style="background:var(--bg-input);border:1px solid var(--border-mid);border-radius:4px;padding:10px;margin-bottom:16px;font-size:11px;word-break:break-all;color:var(--text-muted);"></div>
+      <div style="margin-bottom:16px;">
+        <div class="hud-micro-label">
+          <span>새 수수료율 (<span id="rbf-feerate-val" style="color:var(--neon-cyan);">15.0</span> sat/vB)</span>
+        </div>
+        <input id="rbf-feerate-slider" type="range" min="2" max="200" step="0.5" value="15" style="width:100%;" />
+      </div>
+      <button id="btn-submit-rbf" type="button" class="cyber-btn primary" style="width:100%;">
+        수수료 인상 PSBT 생성 → 콜드월렛 서명
+      </button>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL 6: LIGHTNING DONATE ==================== -->
+  <div id="modal-donate" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:440px;">
+      <div class="card-header">
+        <span class="card-title">⚡ LIGHTNING DONATE</span>
+        <button type="button" class="cyber-btn sm" onclick="closeDonateModal()">닫기</button>
+      </div>
+      <div class="tab-pills" style="margin-bottom:14px;">
+        <button type="button" id="btn-donate-blink" class="cyber-btn sm primary" onclick="selectDonateAddress('boricat@blink.sv')">Blink</button>
+        <button type="button" id="btn-donate-wos" class="cyber-btn sm" onclick="selectDonateAddress('boricat@walletofsatoshi.com')">Wallet of Satoshi</button>
+      </div>
+      <div style="display:flex;flex-direction:column;align-items:center;gap:12px;">
+        <div style="background:#FFFFFF;padding:12px;border-radius:8px;border:1px solid var(--border-mid);">
+          <img id="donate-qr-img" src="" alt="Lightning QR" style="width:220px;height:220px;display:block;image-rendering:pixelated;" />
+        </div>
+        <div id="donate-addr-text" class="mono" style="width:100%;text-align:center;padding:10px;background:var(--bg-input);border:1px solid var(--border-mid);border-radius:6px;font-size:13px;word-break:break-all;"></div>
+        <button type="button" class="cyber-btn sm" style="width:100%;" onclick="copyText(document.getElementById('donate-addr-text').textContent, '라이트닝 주소')">주소 복사</button>
+      </div>
+      <div class="mono" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-dim);font-size:10.5px;color:var(--text-dim);text-align:center;">
+        Built by BRC · MIT License (Provided AS-IS, No Warranty)
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notifications -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/static/app.js?v=69"></script>
+</body>
+</html>

@@ -1,0 +1,95 @@
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+import webbrowser
+
+import uvicorn
+
+from backend.main import app
+
+
+HOST = "127.0.0.1"
+PORT = 8000
+URL = f"http://{HOST}:{PORT}"
+
+
+def _is_port_open(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.settimeout(0.4)
+        return s.connect_ex((host, port)) == 0
+
+
+def _wait_ready(timeout_sec: float = 12.0) -> bool:
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"{URL}/api/node/status", timeout=1.0) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.2)
+    return False
+
+
+def _find_app_browser() -> str:
+    for candidate in ("google-chrome", "brave-browser", "chromium", "chromium-browser", "microsoft-edge"):
+        found = shutil.which(candidate)
+        if found:
+            return found
+    return ""
+
+
+def main():
+    # Ensure working directory defaults to project root when .env exists alongside dist/
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+        parent_dir = os.path.dirname(exe_dir)
+        if not os.path.exists(os.path.join(os.getcwd(), ".env")):
+            if os.path.exists(os.path.join(exe_dir, ".env")):
+                os.chdir(exe_dir)
+            elif os.path.exists(os.path.join(parent_dir, ".env")):
+                os.chdir(parent_dir)
+
+    server = None
+    if not _is_port_open(HOST, PORT):
+        config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning")
+        server = uvicorn.Server(config)
+        t = threading.Thread(target=server.run, daemon=True)
+        t.start()
+        _wait_ready(12.0)
+
+    browser_bin = _find_app_browser()
+    if browser_bin:
+        profile_dir = os.path.join(os.path.expanduser("~"), ".cache", "brc-wallet-app")
+        os.makedirs(profile_dir, exist_ok=True)
+        cmd = [
+            browser_bin,
+            f"--app={URL}",
+            f"--user-data-dir={profile_dir}",
+            "--start-maximized",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--class=BRCWallet",
+        ]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        webbrowser.open(URL)
+        if server is not None:
+            try:
+                while server.started:
+                    time.sleep(1.0)
+            except KeyboardInterrupt:
+                pass
+
+    if server is not None:
+        server.should_exit = True
+        time.sleep(0.3)
+
+
+if __name__ == "__main__":
+    main()
