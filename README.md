@@ -132,4 +132,5 @@ Set up this BRC wallet repository for my current OS and personal Bitcoin full no
 
 ## License
 
-MIT License — Provided AS-IS, without warranty of any kind.
+- **BRC wallet Source Code**: MIT License — Copyright (c) 2026 jhlee3128-brc. Provided AS-IS, without warranty of any kind.
+- **Bundled Font**: JetBrains Mono (`frontend/fonts/`) — Copyright (c) 2020 JetBrains s.r.o., licensed under the SIL Open Font License 1.1.
