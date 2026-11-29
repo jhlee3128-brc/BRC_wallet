@@ -3,6 +3,38 @@
    4-Step Typography (11 / 13 / 16 / 28px) · 8px Grid · Restrained Color
    ========================================================================== */
 
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Regular.woff2') format('woff2');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Medium.woff2') format('woff2');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-SemiBold.woff2') format('woff2');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url('fonts/JetBrainsMono-Bold.woff2') format('woff2');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   --bg-void: #070A10;
   --bg-grid: #0E1420;
@@ -306,6 +338,40 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.net-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  height: 36px;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--border-mid);
+  border-radius: 4px;
+  background: var(--bg-input);
+}
+
+.net-mode-btn {
+  height: 100%;
+  padding: 0 9px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.net-mode-btn:hover {
+  color: var(--text-main);
+}
+
+.net-mode-btn.active {
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--neon-cyan);
 }
 
 .node-status-pill {

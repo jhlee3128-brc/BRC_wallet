@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
-from backend.db import BASE_DIR as _DATA_DIR, get_cache, set_cache
+from backend.db import BASE_DIR as _DATA_DIR, get_app_setting, get_cache, set_app_setting, set_cache
 
 if getattr(sys, "frozen", False):
     load_dotenv(os.path.join(_DATA_DIR, ".env"))
@@ -16,6 +16,8 @@ else:
     load_dotenv()
 
 NODE_HOST = os.getenv("NODE_HOST", "umbrel.local")
+NODE_HOST_LOCAL = os.getenv("NODE_HOST_LOCAL", "umbrel.local").strip()
+NODE_HOST_VPN = os.getenv("NODE_HOST_VPN", "").strip() or (NODE_HOST if NODE_HOST != NODE_HOST_LOCAL else "")
 RPC_PORT = int(os.getenv("RPC_PORT", "8332"))
 RPC_USER = os.getenv("RPC_USER", "umbrel")
 RPC_PASS = os.getenv("RPC_PASS", "")
@@ -264,16 +266,16 @@ class BitcoinRPC:
 
         primary = next((d for d in descs if "/0/*" in d or "<0;1>/*" in d), descs[0] if descs else "")
         if primary:
-            multi_match = re.search(r"sortedmulti\((\d+),([^)]+)\)", primary)
+            multi_match = re.search(r"(?:sortedmulti|multi)\((\d+),([^)]+)\)", primary)
             if multi_match:
                 is_multisig = True
                 m_req = int(multi_match.group(1))
                 n_tot = len(multi_match.group(2).split(","))
-                if primary.startswith("sh(wsh(sortedmulti("):
+                if primary.startswith(("sh(wsh(sortedmulti(", "sh(wsh(multi(")):
                     script_type = "bip48_p2sh_p2wsh_multisig"
                     address_type = "p2sh-segwit"
                     label_badge = f"{m_req}-of-{n_tot} Nested Multisig"
-                elif primary.startswith("wsh(sortedmulti("):
+                elif primary.startswith(("wsh(sortedmulti(", "wsh(multi(")):
                     script_type = "bip48_p2wsh_multisig"
                     address_type = "bech32"
                     label_badge = f"{m_req}-of-{n_tot} Native Multisig"
@@ -427,3 +429,122 @@ class ElectrsClient:
 
 rpc_client = BitcoinRPC()
 electrs_client = ElectrsClient()
+
+
+def _is_host_reachable(host: str, port: int, timeout: float = 0.8) -> bool:
+    if not host:
+        return False
+    import threading
+    ok = False
+
+    def _probe():
+        nonlocal ok
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                ok = True
+        except OSError:
+            pass
+
+    t = threading.Thread(target=_probe, daemon=True)
+    t.start()
+    t.join(timeout)
+    return ok
+
+
+def resolve_network_host(mode: Optional[str] = None) -> Tuple[str, str, str]:
+    chosen = (mode or get_app_setting("network_mode", "auto") or "auto").strip().lower()
+    if chosen not in ("auto", "local", "vpn"):
+        chosen = "auto"
+
+    local_host = NODE_HOST_LOCAL or NODE_HOST
+    vpn_host = NODE_HOST_VPN or NODE_HOST
+
+    if chosen == "local":
+        return "local", "local", local_host
+    if chosen == "vpn":
+        return "vpn", "vpn", vpn_host
+
+    if _is_host_reachable(local_host, RPC_PORT, timeout=0.8):
+        return "auto", "local", local_host
+    if vpn_host:
+        return "auto", "vpn", vpn_host
+    return "auto", "local", local_host
+
+
+def apply_network_mode(mode: Optional[str] = None, persist: bool = False) -> Dict[str, Any]:
+    chosen, active, host = resolve_network_host(mode)
+    if persist:
+        set_app_setting("network_mode", chosen)
+    rpc_client.host = host
+    electrs_client.host = host
+    has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
+    return {
+        "mode": chosen,
+        "active": active,
+        "host": host,
+        "local_host": NODE_HOST_LOCAL or NODE_HOST,
+        "vpn_host": NODE_HOST_VPN or "",
+        "needs_setup": not has_pw,
+    }
+
+
+def get_node_config() -> Dict[str, Any]:
+    has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
+    return {
+        "local_host": NODE_HOST_LOCAL or "umbrel.local",
+        "vpn_host": NODE_HOST_VPN or "",
+        "rpc_port": RPC_PORT,
+        "electrs_port": ELECTRS_PORT,
+        "rpc_user": RPC_USER,
+        "has_password": has_pw,
+        "needs_setup": not has_pw,
+    }
+
+
+def update_node_config(
+    local_host: str,
+    vpn_host: str,
+    rpc_port: int,
+    electrs_port: int,
+    rpc_user: str,
+    rpc_pass: Optional[str] = None,
+) -> Dict[str, Any]:
+    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS
+
+    NODE_HOST_LOCAL = (local_host or "umbrel.local").strip()
+    NODE_HOST_VPN = (vpn_host or "").strip()
+    NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
+    RPC_PORT = int(rpc_port or 8332)
+    ELECTRS_PORT = int(electrs_port or 50001)
+    RPC_USER = (rpc_user or "umbrel").strip()
+    if rpc_pass is not None and rpc_pass.strip() != "":
+        RPC_PASS = rpc_pass.strip()
+
+    rpc_client.port = RPC_PORT
+    rpc_client.user = RPC_USER
+    rpc_client.password = RPC_PASS
+    rpc_client.session.auth = (RPC_USER, RPC_PASS)
+    electrs_client.port = ELECTRS_PORT
+
+    env_path = os.path.join(_DATA_DIR, ".env") if getattr(sys, "frozen", False) else os.path.join(os.getcwd(), ".env")
+    env_lines = [
+        f"NODE_HOST={NODE_HOST}",
+        f"NODE_HOST_LOCAL={NODE_HOST_LOCAL}",
+        f"NODE_HOST_VPN={NODE_HOST_VPN}",
+        f"RPC_PORT={RPC_PORT}",
+        f"RPC_USER={RPC_USER}",
+        f"RPC_PASS={RPC_PASS}",
+        f"ELECTRS_PORT={ELECTRS_PORT}",
+        f"DEFAULT_WALLET={DEFAULT_WALLET}",
+    ]
+    try:
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(env_lines) + "\n")
+    except OSError:
+        pass
+
+    net = apply_network_mode()
+    return {**get_node_config(), "network": net}
+
+
+apply_network_mode()

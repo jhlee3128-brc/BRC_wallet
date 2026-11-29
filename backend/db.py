@@ -97,6 +97,12 @@ def init_db():
                 data_json TEXT NOT NULL,
                 updated_at INTEGER DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER DEFAULT 0
+            );
             """
         )
         for col_sql in (
@@ -175,7 +181,10 @@ def save_wallet_order(ordered_names: List[str]):
 
 def mark_wallet_deleted(name: str):
     with get_db() as conn:
-        conn.execute("UPDATE wallets SET deleted = 1 WHERE name = ?", (name,))
+        conn.execute(
+            "UPDATE wallets SET deleted = 1, descriptors_json = '[]', display_name = '' WHERE name = ?",
+            (name,),
+        )
         conn.execute("DELETE FROM address_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM utxo_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM tx_meta WHERE wallet = ?", (name,))
@@ -620,3 +629,25 @@ def sync_and_propagate_labels(wallet: str, decoded_txs: Dict[str, Dict[str, Any]
                             changed = True
         if not changed:
             break
+
+
+def get_app_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    try:
+        with get_db() as conn:
+            row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
+            return row["value"] if row else default
+    except sqlite3.OperationalError:
+        return default
+
+
+def set_app_setting(key: str, value: str):
+    now = int(time.time())
+    with get_db() as conn:
+        conn.execute(
+            """
+            INSERT INTO app_settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, value, now),
+        )

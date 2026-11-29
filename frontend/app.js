@@ -112,7 +112,13 @@ function showToast(msg, isError = false) {
   const box = document.getElementById("toast-container");
   const el = document.createElement("div");
   el.className = `cyber-toast ${isError ? "error" : ""}`;
-  el.textContent = msg;
+  const raw = String(msg ?? "");
+  const rendered = window.t ? window.t(raw) : raw;
+  el.textContent = rendered;
+  if (el.firstChild) {
+    el.firstChild.__brcOrig = raw;
+    el.firstChild.__brcLast = rendered;
+  }
   box.appendChild(el);
   setTimeout(() => el.remove(), 3800);
 }
@@ -221,6 +227,74 @@ function updateScanBanner(scanning) {
   }
 }
 
+function updateNetworkModeUI(net) {
+  if (!net) return;
+  const activeMode = net.mode || "auto";
+  const activeTarget = (net.active || "").toUpperCase();
+  const host = net.host || "";
+  document.querySelectorAll("#network-mode-switch .net-mode-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === activeMode);
+  });
+  const sw = document.getElementById("network-mode-switch");
+  if (sw) {
+    sw.title = host;
+  }
+  if (net.needs_setup && !state._promptedNodeSetup) {
+    state._promptedNodeSetup = true;
+    openNodeConfigModal();
+  }
+}
+
+async function openNodeConfigModal() {
+  const modal = document.getElementById("modal-node-config");
+  if (!modal) return;
+  try {
+    const cfg = await apiCall("/api/node/config");
+    document.getElementById("nc-local-host").value = cfg.local_host || "umbrel.local";
+    document.getElementById("nc-vpn-host").value = cfg.vpn_host || "";
+    document.getElementById("nc-rpc-port").value = cfg.rpc_port || 8332;
+    document.getElementById("nc-electrs-port").value = cfg.electrs_port || 50001;
+    document.getElementById("nc-rpc-user").value = cfg.rpc_user || "umbrel";
+    const passInput = document.getElementById("nc-rpc-pass");
+    passInput.value = "";
+    passInput.placeholder = cfg.has_password ? "변경 시에만 입력" : "RPC 비밀번호 입력";
+    if (window.applyI18n) window.applyI18n(modal);
+  } catch (_) {}
+  modal.classList.remove("hidden");
+}
+
+function closeNodeConfigModal() {
+  const modal = document.getElementById("modal-node-config");
+  if (modal) modal.classList.add("hidden");
+}
+
+async function saveNodeConfig() {
+  const payload = {
+    local_host: document.getElementById("nc-local-host").value.trim() || "umbrel.local",
+    vpn_host: document.getElementById("nc-vpn-host").value.trim(),
+    rpc_port: Number(document.getElementById("nc-rpc-port").value) || 8332,
+    electrs_port: Number(document.getElementById("nc-electrs-port").value) || 50001,
+    rpc_user: document.getElementById("nc-rpc-user").value.trim() || "umbrel",
+    rpc_pass: document.getElementById("nc-rpc-pass").value.trim() || null,
+  };
+  try {
+    await apiCall("/api/node/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    closeNodeConfigModal();
+    await loadNodeStatus();
+    await loadWallets();
+    await switchTab(state.activeTab, {
+      focusOutpoint: state.flow.focusOutpoint,
+      focusTxid: state.flow.focusTxid,
+    });
+    showToast("[NODE_CONFIG] 노드 연결 설정 저장 완료");
+  } catch (e) {
+    showToast(`노드 설정 저장 실패: ${e.message}`, true);
+  }
+}
+
 // -----------------------------
 // Node Status & Wallet List
 // -----------------------------
@@ -228,6 +302,7 @@ async function loadNodeStatus() {
   try {
     const data = await apiCall("/api/node/status");
     state.nodeStatus = data;
+    updateNetworkModeUI(data.network);
     updatePresetFeeButtons();
 
     const led = document.getElementById("node-led");
@@ -243,10 +318,10 @@ async function loadNodeStatus() {
     if (pill) {
       pill.title =
         coreOk && electrsOk
-          ? "Umbrel 풀노드 & Electrs 연결됨"
+          ? "Core · Electrs 연결됨"
           : coreOk
-          ? "Bitcoin Core 연결됨 · Electrs 연결 안 됨"
-          : "Umbrel 노드 연결 오프라인";
+          ? "Core 연결됨 · Electrs 오프라인"
+          : "노드 오프라인";
     }
 
     if (blkTxt) blkTxt.textContent = coreOk ? `BLK #${Number(data.core.blocks).toLocaleString()}` : "BLK #OFFLINE";
@@ -2259,6 +2334,8 @@ window.resetPsbtFlow = function () {
     `<div style="color:var(--text-muted);font-size:13px;padding:24px 0;">먼저 STEP 01에서 미서명 PSBT를 생성하세요.</div>`;
   document.getElementById("psbt-signed-input").value = "";
   document.getElementById("psbt-file-input").value = "";
+  const fnEl = document.getElementById("psbt-file-name");
+  if (fnEl) fnEl.textContent = "선택된 파일 없음";
   document.getElementById("psbt-sig-progress-badge").textContent = "대기 중";
   document.getElementById("psbt-broadcast-box").classList.add("hidden");
   document.getElementById("psbt-broadcast-result").innerHTML = "";
@@ -3287,6 +3364,29 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
+  // Network mode switch (Auto / Local / VPN)
+  document.querySelectorAll("#network-mode-switch .net-mode-btn").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mode = btn.dataset.mode;
+      try {
+        const net = await apiCall("/api/node/network", {
+          method: "POST",
+          body: JSON.stringify({ mode }),
+        });
+        updateNetworkModeUI(net);
+        await loadNodeStatus();
+        await loadWallets();
+        await switchTab(state.activeTab, {
+          focusOutpoint: state.flow.focusOutpoint,
+          focusTxid: state.flow.focusTxid,
+        });
+        showToast(`[NET] ${mode.toUpperCase()} 모드 전환 (${net.active.toUpperCase()}: ${net.host})`);
+      } catch (e) {
+        showToast(`네트워크 전환 실패: ${e.message}`, true);
+      }
+    });
+  });
+
   // Manual sync refresh
   document.getElementById("btn-refresh-all").addEventListener("click", async () => {
     await loadNodeStatus();
@@ -3489,7 +3589,13 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   document.getElementById("psbt-file-input").addEventListener("change", (e) => {
-    if (e.target.files?.length) handlePsbtFilesUpload(e.target.files);
+    const fnEl = document.getElementById("psbt-file-name");
+    if (e.target.files?.length) {
+      if (fnEl) fnEl.textContent = Array.from(e.target.files).map((f) => f.name).join(", ");
+      handlePsbtFilesUpload(e.target.files);
+    } else if (fnEl) {
+      fnEl.textContent = "선택된 파일 없음";
+    }
   });
   document.getElementById("btn-inspect-psbt").addEventListener("click", inspectAndCombineSignedPsbts);
 
@@ -3688,6 +3794,8 @@ document.addEventListener("DOMContentLoaded", async () => {
     state.inspectedPsbt = null;
     document.getElementById("psbt-signed-input").value = "";
     document.getElementById("psbt-file-input").value = "";
+    const fnEl = document.getElementById("psbt-file-name");
+    if (fnEl) fnEl.textContent = "선택된 파일 없음";
     document.getElementById("psbt-sig-progress-badge").textContent = "대기 중";
     document.getElementById("psbt-broadcast-box").classList.add("hidden");
   });

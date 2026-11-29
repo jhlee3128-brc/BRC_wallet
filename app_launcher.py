@@ -28,7 +28,7 @@ def _wait_ready(timeout_sec: float = 12.0) -> bool:
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
         try:
-            with urllib.request.urlopen(f"{URL}/api/node/status", timeout=1.0) as r:
+            with urllib.request.urlopen(f"{URL}/", timeout=1.0) as r:
                 if r.status == 200:
                     return True
         except Exception:
@@ -37,10 +37,34 @@ def _wait_ready(timeout_sec: float = 12.0) -> bool:
 
 
 def _find_app_browser() -> str:
-    for candidate in ("google-chrome", "brave-browser", "chromium", "chromium-browser", "microsoft-edge"):
+    for candidate in ("google-chrome", "brave-browser", "chromium", "chromium-browser", "microsoft-edge", "chrome", "msedge", "brave"):
         found = shutil.which(candidate)
         if found:
             return found
+    if os.name == "nt":
+        roots = [os.environ.get("PROGRAMFILES", ""), os.environ.get("PROGRAMFILES(X86)", ""), os.environ.get("LOCALAPPDATA", "")]
+        rel_paths = (
+            os.path.join("Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join("BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
+            os.path.join("Microsoft", "Edge", "Application", "msedge.exe"),
+        )
+        for root in roots:
+            if not root:
+                continue
+            for rel in rel_paths:
+                full = os.path.join(root, rel)
+                if os.path.isfile(full):
+                    return full
+    if sys.platform == "darwin":
+        mac_paths = (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        )
+        for mp in mac_paths:
+            if os.path.isfile(mp):
+                return mp
     return ""
 
 

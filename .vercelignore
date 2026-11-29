@@ -1,0 +1,42 @@
+# Python & Virtualenv
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Build & Packaging
+build/
+dist/
+*.spec
+run.bat
+run.sh
+launch_gui.sh
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Wallet / Database / Sensitive Data
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.psbt
+*.dat
+*.key
+*.pem
+
+# Logs & Runtime
+*.log
+*.pid
+
+# OS, Editor & Agent Config
+.git/
+.DS_Store
+.vscode/
+.idea/
+GEMINI.md

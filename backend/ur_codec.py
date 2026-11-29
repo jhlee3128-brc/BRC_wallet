@@ -364,7 +364,7 @@ def build_coconut_vault_multisig_json(receive_desc: str, wallet_name: str) -> Op
     from urtypes.crypto import descriptor_checksum
 
     clean = (receive_desc or "").split("#")[0].strip()
-    m = re.match(r"^(sh\(wsh|wsh|sh)\(sortedmulti\((\d+),(.+)\)\)\)?$", clean)
+    m = re.match(r"^(sh\(wsh|wsh|sh)\((?:sortedmulti|multi)\((\d+),(.+)\)\)\)?$", clean)
     if not m:
         return None
     wrapper = m.group(1)

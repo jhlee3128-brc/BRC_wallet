@@ -92,7 +92,17 @@
           <h1 id="topbar-tab-title" class="topbar-title">대시보드</h1>
         </div>
         <div class="topbar-right">
-          <div id="node-status-pill" class="node-status-pill" title="Umbrel 풀노드 &amp; Electrs 연결 상태">
+          <div id="lang-mode-switch" class="net-mode-switch">
+            <button type="button" class="net-mode-btn lang-btn active" data-lang="ko">KO</button>
+            <button type="button" class="net-mode-btn lang-btn" data-lang="en">EN</button>
+            <button type="button" class="net-mode-btn lang-btn" data-lang="jp">JP</button>
+          </div>
+          <div id="network-mode-switch" class="net-mode-switch">
+            <button type="button" class="net-mode-btn active" data-mode="auto">AUTO</button>
+            <button type="button" class="net-mode-btn" data-mode="local">LOCAL</button>
+            <button type="button" class="net-mode-btn" data-mode="vpn">VPN</button>
+          </div>
+          <div id="node-status-pill" class="node-status-pill" style="cursor:pointer;" onclick="openNodeConfigModal()" title="노드 연결 설정">
             <span id="node-led" class="led-dot"></span>
             <span id="node-status-text"><span class="skeleton-line"></span></span>
           </div>
@@ -143,7 +153,7 @@
               <!-- Node & Indexer Status Card -->
               <div class="cyber-card">
                 <div class="card-header">
-                  <span class="card-title">UMBREL TELEMETRY</span>
+                  <span class="card-title">NODE TELEMETRY</span>
                 </div>
                 <div style="display:flex;flex-direction:column;gap:12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -734,7 +744,11 @@
 
                 <div style="margin-bottom:12px;">
                   <label class="hud-micro-label">.psbt 파일 업로드 (다중서명 병합)</label>
-                  <input id="psbt-file-input" type="file" accept=".psbt,application/octet-stream,text/plain" multiple class="cyber-input" style="padding-top:6px;" />
+                  <input id="psbt-file-input" type="file" accept=".psbt,application/octet-stream,text/plain" multiple class="hidden" />
+                  <div class="cyber-input" style="display:flex;align-items:center;gap:10px;padding:4px 8px;">
+                    <button type="button" class="cyber-btn sm" onclick="document.getElementById('psbt-file-input').click()">파일 선택</button>
+                    <span id="psbt-file-name" class="mono" style="font-size:12px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">선택된 파일 없음</span>
+                  </div>
                 </div>
 
                 <div style="margin-bottom:12px;">
@@ -1051,9 +1065,53 @@
     </div>
   </div>
 
+  <!-- ==================== MODAL 7: NODE CONNECTION SETTINGS ==================== -->
+  <div id="modal-node-config" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="card-header">
+        <span class="card-title">NODE CONNECTION</span>
+        <button type="button" class="cyber-btn sm" onclick="closeNodeConfigModal()">닫기</button>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label class="hud-micro-label">로컬 호스트</label>
+          <input id="nc-local-host" type="text" class="cyber-input" placeholder="192.168.x.x" />
+        </div>
+        <div>
+          <label class="hud-micro-label">VPN 호스트</label>
+          <input id="nc-vpn-host" type="text" class="cyber-input" placeholder="100.x.y.z" />
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:12px;">
+        <div>
+          <label class="hud-micro-label">Bitcoin Core RPC 포트</label>
+          <input id="nc-rpc-port" type="number" class="cyber-input" value="8332" />
+        </div>
+        <div>
+          <label class="hud-micro-label">Electrs 포트</label>
+          <input id="nc-electrs-port" type="number" class="cyber-input" value="50001" />
+        </div>
+      </div>
+      <div class="grid-2" style="margin-bottom:16px;">
+        <div>
+          <label class="hud-micro-label">RPC 아이디</label>
+          <input id="nc-rpc-user" type="text" class="cyber-input" placeholder="rpcuser" />
+        </div>
+        <div>
+          <label class="hud-micro-label">RPC 비밀번호</label>
+          <input id="nc-rpc-pass" type="password" class="cyber-input" placeholder="RPC Password" />
+        </div>
+      </div>
+      <button type="button" class="cyber-btn primary" style="width:100%;" onclick="saveNodeConfig()">
+        저장 및 노드 연결
+      </button>
+    </div>
+  </div>
+
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/app.js?v=69"></script>
+  <script src="/static/i18n.js?v=5"></script>
+  <script src="/static/app.js?v=74"></script>
 </body>
 </html>

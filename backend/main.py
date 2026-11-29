@@ -40,12 +40,15 @@ from backend.db import (
 from backend.rpc import (
     WALLET_SPECS,
     BitcoinRPCError,
+    apply_network_mode,
     convert_to_xpub,
     electrs_client,
     extract_mfp_from_descriptors,
     format_origin_and_key,
+    get_node_config,
     infer_script_type_from_key,
     rpc_client,
+    update_node_config,
 )
 from backend.ur_codec import (
     URKeyPayloadDecoder,
@@ -135,7 +138,7 @@ def classify_wallet_address(wallet: str, address: str, addr_map: Dict[str, Dict[
     """
     if not address:
         return {"is_mine": False, "is_change": False, "derivation_index": None, "hdkeypath": ""}
-    ckey = f"addr_info_v2:{wallet}:{address}"
+    ckey = f"addr_info_v3:{wallet}:{address}"
     cached = get_cache(ckey, max_age_sec=3600)
     if cached is not None:
         return cached
@@ -152,7 +155,7 @@ def classify_wallet_address(wallet: str, address: str, addr_map: Dict[str, Dict[
             if m_idx:
                 derivation_index = int(m_idx.group(1))
         if derivation_index is None and desc_str:
-            m_desc = re.search(r"/[01]/(\d+)\)?#", desc_str)
+            m_desc = re.search(r"/[01]/(\d+)(?:\]|\)?#)", desc_str)
             if m_desc:
                 derivation_index = int(m_desc.group(1))
                 if not hdkeypath:
@@ -407,8 +410,52 @@ class DecodeQrBase64Request(BaseModel):
 # -----------------------------
 # API Endpoints
 # -----------------------------
+class NetworkModeRequest(BaseModel):
+    mode: str = "auto"
+
+
+class NodeConfigRequest(BaseModel):
+    local_host: str = "umbrel.local"
+    vpn_host: str = ""
+    rpc_port: int = 8332
+    electrs_port: int = 50001
+    rpc_user: str = "umbrel"
+    rpc_pass: Optional[str] = None
+
+
+@app.get("/api/node/config")
+def api_get_node_config():
+    return get_node_config()
+
+
+@app.post("/api/node/config")
+def api_set_node_config(req: NodeConfigRequest):
+    return update_node_config(
+        local_host=req.local_host,
+        vpn_host=req.vpn_host,
+        rpc_port=req.rpc_port,
+        electrs_port=req.electrs_port,
+        rpc_user=req.rpc_user,
+        rpc_pass=req.rpc_pass,
+    )
+
+
+@app.get("/api/node/network")
+def api_get_network_mode():
+    return apply_network_mode()
+
+
+@app.post("/api/node/network")
+def api_set_network_mode(req: NetworkModeRequest):
+    mode = (req.mode or "").strip().lower()
+    if mode not in ("auto", "local", "vpn"):
+        raise HTTPException(status_code=400, detail="지원하지 않는 네트워크 모드입니다. (auto, local, vpn)")
+    return apply_network_mode(mode=mode, persist=True)
+
+
 @app.get("/api/node/status")
 def api_node_status():
+    net_info = apply_network_mode()
     core_status = {
         "connected": False,
         "chain": "main",
@@ -457,6 +504,7 @@ def api_node_status():
         "electrs": electrs_status,
         "fees": fees,
         "specs": WALLET_SPECS,
+        "network": net_info,
     }
 
 
