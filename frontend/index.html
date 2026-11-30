@@ -143,7 +143,7 @@
               <!-- Confirmed Balance Card -->
               <div class="cyber-card">
                 <div class="card-header">
-                  <span id="ov-selected-wallet-title" class="card-title">VUALT</span>
+                  <span id="ov-selected-wallet-title" class="card-title">VAULT</span>
                 </div>
                 <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
                   <span id="ov-wallet-name" class="cyber-badge badge-cyan">my_watchonly</span>
@@ -770,13 +770,6 @@
                   <textarea id="psbt-signed-input" class="cyber-textarea" rows="3" placeholder="cHNidP8... / 70736274ff..."></textarea>
                 </div>
 
-                <div style="display:flex;gap:8px;margin-bottom:12px;">
-                  <button id="btn-inspect-psbt" class="cyber-btn primary" style="flex:1;">
-                    병합 및 검증
-                  </button>
-                  <button id="btn-clear-signed-psbt" class="cyber-btn sm">초기화</button>
-                </div>
-
                 <div id="psbt-broadcast-box" class="hidden" style="padding-top:12px;border-top:1px solid var(--border-dim);margin-bottom:12px;">
                   <button id="btn-broadcast-psbt" class="cyber-btn green" style="width:100%;">
                     트랜잭션 브로드캐스트
@@ -985,6 +978,16 @@
           </div>
         </div>
       </div>
+
+      <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--border-dim);">
+        <div class="hud-micro-label" style="margin-bottom:8px;">마스터 비밀번호 변경</div>
+        <div class="grid-3" style="gap:8px;margin-bottom:8px;">
+          <input id="pw-chg-current" type="password" class="cyber-input" placeholder="현재 비밀번호" />
+          <input id="pw-chg-new" type="password" class="cyber-input" placeholder="새 비밀번호" />
+          <input id="pw-chg-confirm" type="password" class="cyber-input" placeholder="새 비밀번호 확인" />
+        </div>
+        <button type="button" class="cyber-btn sm" style="width:100%;" onclick="submitChangeVaultPassword()">비밀번호 변경</button>
+      </div>
     </div>
   </div>
 
@@ -1146,7 +1149,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/i18n.js?v=8"></script>
-  <script src="/static/app.js?v=79"></script>
+  <script src="/static/i18n.js?v=10"></script>
+  <script src="/static/app.js?v=85"></script>
 </body>
 </html>

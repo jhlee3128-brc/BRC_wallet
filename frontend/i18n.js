@@ -324,6 +324,13 @@
     "비밀번호 다시 입력": { ko: "비밀번호 다시 입력", en: "Confirm password", jp: "パスワードを再入力" },
     "잠금 해제": { ko: "잠금 해제", en: "Unlock Vault", jp: "ロック解除" },
     "비밀번호 설정": { ko: "비밀번호 설정", en: "Set Password", jp: "パスワード設定" },
+    "마스터 비밀번호 변경": { ko: "마스터 비밀번호 변경", en: "Change Master Password", jp: "マスターパスワード変更" },
+    "현재 비밀번호": { ko: "현재 비밀번호", en: "Current Password", jp: "現在のパスワード" },
+    "새 비밀번호": { ko: "새 비밀번호", en: "New Password", jp: "新しいパスワード" },
+    "새 비밀번호 확인": { ko: "새 비밀번호 확인", en: "Confirm New Password", jp: "新しいパスワード確認" },
+    "비밀번호 변경": { ko: "비밀번호 변경", en: "Change Password", jp: "パスワード変更" },
+    "현재 비밀번호가 올바르지 않습니다.": { ko: "현재 비밀번호가 올바르지 않습니다", en: "Current password is incorrect", jp: "現在のパスワードが正しくありません" },
+    "[VAULT_REKEYED] 마스터 비밀번호 변경 완료": { ko: "마스터 비밀번호 변경 완료", en: "Master password changed", jp: "マスターパスワードを変更しました" },
     "마스터 비밀번호 설정 및 암호화": { ko: "비밀번호 설정 및 암호화", en: "Set Password & Encrypt", jp: "パスワード設定・暗号化" },
     "마스터 비밀번호를 입력하여 암호화된 볼트를 잠금 해제하세요.": { ko: "마스터 비밀번호를 입력하여 암호화된 볼트를 잠금 해제하세요", en: "Enter your master password to unlock the AES-256-GCM encrypted vault", jp: "マスターパスワードを入力して暗号化ボールトのロックを解除してください" },
     "지갑 DB와 노드 비밀번호를 AES-256-GCM으로 암호화할 마스터 비밀번호를 설정하세요.": { ko: "지갑 DB와 노드 비밀번호를 AES-256-GCM으로 암호화할 마스터 비밀번호를 설정하세요", en: "Set a master password to encrypt the wallet database and node RPC credentials with AES-256-GCM", jp: "ウォレットDBとノードRPCパスワードをAES-256-GCMで暗号化するマスターパスワードを設定してください" },
@@ -886,7 +893,16 @@
     try {
       const lang = currentLang;
 
-      // 1. Elements with placeholder or title
+      // 1. Disable browser autofill history on all inputs & translate placeholder/title
+      const formEls = root.querySelectorAll ? root.querySelectorAll("input,textarea") : [];
+      formEls.forEach((el) => {
+        if (el.getAttribute("autocomplete") !== "off") {
+          el.setAttribute("autocomplete", "off");
+          el.setAttribute("autocorrect", "off");
+          el.setAttribute("autocapitalize", "off");
+          el.setAttribute("spellcheck", "false");
+        }
+      });
       const els = root.querySelectorAll ? root.querySelectorAll("[placeholder],[title]") : [];
       els.forEach((el) => {
         if (el.hasAttribute("placeholder")) {
