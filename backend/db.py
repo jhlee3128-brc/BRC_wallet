@@ -2,9 +2,15 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 
 def _resolve_data_dir() -> str:
@@ -23,21 +29,159 @@ DB_PATH = os.path.join(BASE_DIR, "wallet_meta.db")
 
 VALID_TAGS = {"KYC", "Non-KYC", "P2P", "Mining", "Mixed", "Unknown"}
 
+ENC_MAGIC = b"BRC_ENC1"
+_DB_LOCK = threading.RLock()
+_MEM_CONN: Optional[sqlite3.Connection] = None
+_VAULT_KEY: Optional[bytes] = None
+_VAULT_SALT: Optional[bytes] = None
+
+
+def _derive_key(password: str, salt: bytes) -> bytes:
+    kdf = PBKDF2HMAC(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=salt,
+        iterations=200_000,
+    )
+    return kdf.derive(password.encode("utf-8"))
+
+
+def is_vault_initialized() -> bool:
+    if not os.path.isfile(DB_PATH):
+        return False
+    try:
+        with open(DB_PATH, "rb") as f:
+            return f.read(8) == ENC_MAGIC
+    except OSError:
+        return False
+
+
+def is_vault_unlocked() -> bool:
+    return _MEM_CONN is not None and _VAULT_KEY is not None
+
+
+def _normalize_sqlite_bytes(raw: bytes) -> bytes:
+    if len(raw) >= 20 and raw[:16] == b"SQLite format 3\x00" and (raw[18] == 2 or raw[19] == 2):
+        buf = bytearray(raw)
+        buf[18] = 1
+        buf[19] = 1
+        return bytes(buf)
+    return raw
+
+
+def _flush_encrypted_db():
+    with _DB_LOCK:
+        if _MEM_CONN is None or _VAULT_KEY is None or _VAULT_SALT is None:
+            return
+        raw_sqlite = _normalize_sqlite_bytes(_MEM_CONN.serialize())
+        nonce = os.urandom(12)
+        ct = AESGCM(_VAULT_KEY).encrypt(nonce, raw_sqlite, ENC_MAGIC)
+        tmp_path = DB_PATH + ".tmp"
+        with open(tmp_path, "wb") as f:
+            f.write(ENC_MAGIC + _VAULT_SALT + nonce + ct)
+        os.replace(tmp_path, DB_PATH)
+        for suffix in ("-wal", "-shm", "-journal"):
+            p = DB_PATH + suffix
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+
+
+def unlock_or_setup_vault(password: str) -> bool:
+    global _MEM_CONN, _VAULT_KEY, _VAULT_SALT
+    pw = (password or "").strip()
+    if len(pw) < 4:
+        raise ValueError("마스터 비밀번호는 4자 이상이어야 합니다.")
+
+    with _DB_LOCK:
+        if is_vault_initialized():
+            with open(DB_PATH, "rb") as f:
+                blob = f.read()
+            if len(blob) < 36:
+                raise ValueError("암호화된 DB 파일이 손상되었습니다.")
+            salt = blob[8:24]
+            nonce = blob[24:36]
+            ct = blob[36:]
+            key = _derive_key(pw, salt)
+            try:
+                raw_sqlite = _normalize_sqlite_bytes(AESGCM(key).decrypt(nonce, ct, ENC_MAGIC))
+            except InvalidTag:
+                raise ValueError("마스터 비밀번호가 올바르지 않습니다.")
+            conn = sqlite3.connect(":memory:", check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            conn.deserialize(raw_sqlite)
+            if _MEM_CONN is not None:
+                try:
+                    _MEM_CONN.close()
+                except Exception:
+                    pass
+            _MEM_CONN = conn
+            _VAULT_KEY = key
+            _VAULT_SALT = salt
+            init_db()
+            _flush_encrypted_db()
+            return True
+        else:
+            salt = os.urandom(16)
+            key = _derive_key(pw, salt)
+            conn = sqlite3.connect(":memory:", check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            if os.path.isfile(DB_PATH):
+                try:
+                    src = sqlite3.connect(DB_PATH)
+                    src.backup(conn)
+                    src.close()
+                    conn.deserialize(_normalize_sqlite_bytes(conn.serialize()))
+                except Exception:
+                    pass
+            if _MEM_CONN is not None:
+                try:
+                    _MEM_CONN.close()
+                except Exception:
+                    pass
+            _MEM_CONN = conn
+            _VAULT_KEY = key
+            _VAULT_SALT = salt
+            init_db()
+            _flush_encrypted_db()
+            return True
+
+
+def lock_vault():
+    global _MEM_CONN, _VAULT_KEY, _VAULT_SALT
+    with _DB_LOCK:
+        if _MEM_CONN is not None:
+            try:
+                _flush_encrypted_db()
+                _MEM_CONN.close()
+            except Exception:
+                pass
+        _MEM_CONN = None
+        _VAULT_KEY = None
+        _VAULT_SALT = None
+
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=15.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA synchronous=NORMAL;")
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
+    with _DB_LOCK:
+        if _MEM_CONN is None:
+            raise RuntimeError("VAULT_LOCKED")
+        before = _MEM_CONN.total_changes
+        try:
+            yield _MEM_CONN
+            _MEM_CONN.commit()
+            if _MEM_CONN.total_changes > before:
+                _flush_encrypted_db()
+        except Exception:
+            _MEM_CONN.rollback()
+            raise
 
 
 def init_db():
+    if _MEM_CONN is None:
+        return
     with get_db() as conn:
         conn.executescript(
             """
@@ -181,13 +325,11 @@ def save_wallet_order(ordered_names: List[str]):
 
 def mark_wallet_deleted(name: str):
     with get_db() as conn:
-        conn.execute(
-            "UPDATE wallets SET deleted = 1, descriptors_json = '[]', display_name = '' WHERE name = ?",
-            (name,),
-        )
+        conn.execute("DELETE FROM wallets WHERE name = ? OR deleted = 1", (name,))
         conn.execute("DELETE FROM address_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM utxo_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM tx_meta WHERE wallet = ?", (name,))
+        conn.execute("DELETE FROM tx_cache WHERE cache_key LIKE ?", (f"%:{name}:%",))
 
 
 def upsert_address_meta(
@@ -632,11 +774,13 @@ def sync_and_propagate_labels(wallet: str, decoded_txs: Dict[str, Dict[str, Any]
 
 
 def get_app_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    if _MEM_CONN is None:
+        return default
     try:
         with get_db() as conn:
             row = conn.execute("SELECT value FROM app_settings WHERE key = ?", (key,)).fetchone()
             return row["value"] if row else default
-    except sqlite3.OperationalError:
+    except (sqlite3.OperationalError, RuntimeError):
         return default
 
 

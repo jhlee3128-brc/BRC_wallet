@@ -316,7 +316,22 @@
     "금액(BTC)": { ko: "금액", en: "Amount", jp: "金額" },
     "수수료(sats)": { ko: "수수료", en: "Fee", jp: "手数料" },
     "파일 선택": { ko: "파일 선택", en: "Choose File", jp: "ファイル選択" },
-    "선택된 파일 없음": { ko: "선택된 파일 없음", en: "No file chosen", jp: "選択されていません" }
+    "선택된 파일 없음": { ko: "선택된 파일 없음", en: "No file chosen", jp: "選択されていません" },
+    "볼트 잠금": { ko: "볼트 잠금", en: "Lock Vault", jp: "ボールトをロック" },
+    "마스터 비밀번호": { ko: "마스터 비밀번호", en: "Master Password", jp: "マスターパスワード" },
+    "마스터 비밀번호 확인": { ko: "마스터 비밀번호 확인", en: "Confirm Master Password", jp: "マスターパスワード確認" },
+    "비밀번호 입력": { ko: "비밀번호 입력", en: "Enter password", jp: "パスワードを入力" },
+    "비밀번호 다시 입력": { ko: "비밀번호 다시 입력", en: "Confirm password", jp: "パスワードを再入力" },
+    "잠금 해제": { ko: "잠금 해제", en: "Unlock Vault", jp: "ロック解除" },
+    "비밀번호 설정": { ko: "비밀번호 설정", en: "Set Password", jp: "パスワード設定" },
+    "마스터 비밀번호 설정 및 암호화": { ko: "비밀번호 설정 및 암호화", en: "Set Password & Encrypt", jp: "パスワード設定・暗号化" },
+    "마스터 비밀번호를 입력하여 암호화된 볼트를 잠금 해제하세요.": { ko: "마스터 비밀번호를 입력하여 암호화된 볼트를 잠금 해제하세요", en: "Enter your master password to unlock the AES-256-GCM encrypted vault", jp: "マスターパスワードを入力して暗号化ボールトのロックを解除してください" },
+    "지갑 DB와 노드 비밀번호를 AES-256-GCM으로 암호화할 마스터 비밀번호를 설정하세요.": { ko: "지갑 DB와 노드 비밀번호를 AES-256-GCM으로 암호화할 마스터 비밀번호를 설정하세요", en: "Set a master password to encrypt the wallet database and node RPC credentials with AES-256-GCM", jp: "ウォレットDBとノードRPCパスワードをAES-256-GCMで暗号化するマスターパスワードを設定してください" },
+    "마스터 비밀번호는 4자 이상이어야 합니다.": { ko: "마스터 비밀번호는 4자 이상이어야 합니다", en: "Master password must be at least 4 characters", jp: "マスターパスワードは4文字以上で入力してください" },
+    "비밀번호 확인이 일치하지 않습니다.": { ko: "비밀번호 확인이 일치하지 않습니다", en: "Passwords do not match", jp: "確認用パスワードが一致しません" },
+    "마스터 비밀번호가 올바르지 않습니다.": { ko: "마스터 비밀번호가 올바르지 않습니다", en: "Incorrect master password", jp: "マスターパスワードが正しくありません" },
+    "[VAULT_UNLOCKED] 볼트 잠금 해제 완료": { ko: "볼트 잠금 해제 완료", en: "Vault unlocked", jp: "ボールトのロックを解除しました" },
+    "[VAULT_LOCKED] 볼트가 잠겼습니다": { ko: "볼트가 잠겼습니다", en: "Vault locked", jp: "ボールトをロックしました" }
   };
 
   // Dynamic Regex Pattern Rules for interpolated strings

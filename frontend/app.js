@@ -145,10 +145,75 @@ async function apiCall(path, options = {}) {
     ...options,
   });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 423) {
+    showVaultLockModal(Boolean(data.initialized));
+  }
   if (!res.ok) {
     throw new Error(data.detail || data.message || `API 오류 (${res.status})`);
   }
   return data;
+}
+
+function showVaultLockModal(initialized = true) {
+  state.vaultInitialized = initialized;
+  state.vaultLocked = true;
+  const modal = document.getElementById("modal-vault-lock");
+  if (!modal) return;
+  const titleEl = document.getElementById("vault-lock-title");
+  const confirmBox = document.getElementById("vault-pw-confirm-box");
+  const btn = document.getElementById("btn-vault-unlock");
+  if (!initialized) {
+    if (titleEl) titleEl.textContent = "VAULT SETUP";
+    confirmBox?.classList.remove("hidden");
+    if (btn) btn.textContent = "비밀번호 설정";
+  } else {
+    if (titleEl) titleEl.textContent = "VAULT LOCKED";
+    confirmBox?.classList.add("hidden");
+    if (btn) btn.textContent = "잠금 해제";
+  }
+  if (window.applyI18n) window.applyI18n(modal);
+  modal.classList.remove("hidden");
+  setTimeout(() => document.getElementById("vault-pw-input")?.focus(), 50);
+}
+
+async function submitVaultUnlock() {
+  const pw = (document.getElementById("vault-pw-input")?.value || "").trim();
+  const pw2 = (document.getElementById("vault-pw-confirm")?.value || "").trim();
+  if (pw.length < 4) {
+    showToast("마스터 비밀번호는 4자 이상이어야 합니다.", true);
+    return;
+  }
+  if (!state.vaultInitialized && pw !== pw2) {
+    showToast("비밀번호 확인이 일치하지 않습니다.", true);
+    return;
+  }
+  try {
+    await apiCall("/api/auth/unlock", {
+      method: "POST",
+      body: JSON.stringify({ password: pw }),
+    });
+    state.vaultLocked = false;
+    state.vaultInitialized = true;
+    document.getElementById("vault-pw-input").value = "";
+    document.getElementById("vault-pw-confirm").value = "";
+    document.getElementById("modal-vault-lock")?.classList.add("hidden");
+    await loadNodeStatus();
+    await loadWallets();
+    showToast("[VAULT_UNLOCKED] 볼트 잠금 해제 완료");
+  } catch (e) {
+    showToast(`잠금 해제 실패: ${e.message}`, true);
+  }
+}
+
+async function lockVaultNow() {
+  try {
+    const res = await apiCall("/api/auth/lock", { method: "POST" });
+    clearDisconnectedWalletState();
+    showVaultLockModal(Boolean(res.initialized));
+    showToast("[VAULT_LOCKED] 볼트가 잠겼습니다");
+  } catch (e) {
+    showToast(`볼트 잠금 실패: ${e.message}`, true);
+  }
 }
 
 // -----------------------------
@@ -376,6 +441,11 @@ async function loadNodeStatus() {
   try {
     const data = await apiCall("/api/node/status");
     state.nodeStatus = data;
+    if (data.locked) {
+      clearDisconnectedWalletState();
+      showVaultLockModal(Boolean(data.initialized));
+      return;
+    }
     updateNetworkModeUI(data.network);
     updatePresetFeeButtons();
 
@@ -3961,12 +4031,29 @@ document.addEventListener("DOMContentLoaded", async () => {
     applyTheme(e.target.value);
   });
 
+  // Vault lock Enter key support
+  document.getElementById("vault-pw-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      if (!state.vaultInitialized) {
+        document.getElementById("vault-pw-confirm")?.focus();
+      } else {
+        submitVaultUnlock();
+      }
+    }
+  });
+  document.getElementById("vault-pw-confirm")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") submitVaultUnlock();
+  });
+
   // Initial Boot
   await loadNodeStatus();
-  await loadWallets();
+  if (!state.vaultLocked) {
+    await loadWallets();
+  }
 
   // Periodic background status & scan progress check
   setInterval(async () => {
+    if (state.vaultLocked) return;
     await loadNodeStatus();
     if (state.activeWallet) {
       try {

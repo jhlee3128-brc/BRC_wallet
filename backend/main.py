@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import io
 import json
 import os
@@ -11,9 +12,9 @@ from typing import Any, Dict, List, Optional
 import qrcode
 import zxingcpp
 from PIL import Image, ImageOps
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -27,11 +28,15 @@ from backend.db import (
     get_utxo_meta_map,
     get_wallet_meta,
     init_db,
+    is_vault_initialized,
+    is_vault_unlocked,
+    lock_vault,
     mark_wallet_deleted,
     rename_wallet_display,
     save_wallet_order,
     set_cache,
     sync_and_propagate_labels,
+    unlock_or_setup_vault,
     upsert_address_meta,
     upsert_tx_meta,
     upsert_utxo_meta,
@@ -41,6 +46,7 @@ from backend.rpc import (
     WALLET_SPECS,
     BitcoinRPCError,
     apply_network_mode,
+    clear_rpc_in_memory,
     convert_to_xpub,
     electrs_client,
     extract_mfp_from_descriptors,
@@ -48,6 +54,7 @@ from backend.rpc import (
     get_node_config,
     infer_script_type_from_key,
     rpc_client,
+    sync_rpc_from_vault,
     update_node_config,
 )
 from backend.ur_codec import (
@@ -73,6 +80,22 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def vault_lock_guard(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/node/status":
+        if not is_vault_unlocked():
+            return JSONResponse(
+                status_code=423,
+                content={
+                    "detail": "볼트가 잠겨 있습니다. 마스터 비밀번호를 입력하세요.",
+                    "locked": True,
+                    "initialized": is_vault_initialized(),
+                },
+            )
+    return await call_next(request)
 
 
 @app.on_event("startup")
@@ -410,8 +433,45 @@ class DecodeQrBase64Request(BaseModel):
 # -----------------------------
 # API Endpoints
 # -----------------------------
+class VaultUnlockRequest(BaseModel):
+    password: str = ""
+
+
 class NetworkModeRequest(BaseModel):
     mode: str = "auto"
+
+
+@app.get("/api/auth/status")
+def api_auth_status():
+    return {
+        "initialized": is_vault_initialized(),
+        "unlocked": is_vault_unlocked(),
+    }
+
+
+@app.post("/api/auth/unlock")
+def api_auth_unlock(req: VaultUnlockRequest):
+    try:
+        unlock_or_setup_vault(req.password)
+        sync_rpc_from_vault()
+    except ValueError as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    return {
+        "ok": True,
+        "initialized": is_vault_initialized(),
+        "unlocked": is_vault_unlocked(),
+    }
+
+
+@app.post("/api/auth/lock")
+def api_auth_lock():
+    lock_vault()
+    clear_rpc_in_memory()
+    return {
+        "ok": True,
+        "initialized": is_vault_initialized(),
+        "unlocked": False,
+    }
 
 
 class NodeConfigRequest(BaseModel):
@@ -455,6 +515,16 @@ def api_set_network_mode(req: NetworkModeRequest):
 
 @app.get("/api/node/status")
 def api_node_status():
+    if not is_vault_unlocked():
+        return {
+            "locked": True,
+            "initialized": is_vault_initialized(),
+            "core": {"connected": False, "blocks": 0, "headers": 0, "progress": 0.0, "host": ""},
+            "electrs": {"connected": False, "height": 0},
+            "fees": {"fast": 12.0, "medium": 6.0, "slow": 2.0, "fallback": True},
+            "specs": WALLET_SPECS,
+            "network": {"mode": "auto", "active": "local", "host": "", "needs_setup": False},
+        }
     net_info = apply_network_mode()
     core_status = {
         "connected": False,
@@ -522,32 +592,18 @@ def api_list_wallets():
     except Exception:
         pass
 
-    all_names = []
-    for n in loaded + in_dir:
-        if n and n not in all_names:
-            all_names.append(n)
-
     db_meta = get_all_wallets_meta()
+    node_set = set(loaded) | set(in_dir)
+    all_names = [
+        n for n, m in db_meta.items()
+        if int(m.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+    ]
+
     wallets_out = []
 
     for wname in all_names:
         is_loaded = wname in loaded
         meta = db_meta.get(wname)
-        if meta and int(meta.get("deleted") or 0) == 1:
-            continue
-        if not meta and is_loaded:
-            detected = rpc_client.detect_wallet_meta_from_node(wname)
-            upsert_wallet_meta(
-                name=wname,
-                script_type=detected["script_type"],
-                address_type=detected["address_type"],
-                label_badge=detected["label_badge"],
-                is_multisig=detected["is_multisig"],
-                m_required=detected["m_required"],
-                n_total=detected["n_total"],
-                descriptors=detected["descriptors"],
-            )
-            meta = get_wallet_meta(wname)
 
         scanning = None
         if is_loaded:
@@ -621,7 +677,10 @@ def api_delete_wallet(wallet: str):
     try:
         loaded = rpc_client.call("listwallets") or []
         if wallet in loaded:
-            rpc_client.call("unloadwallet", [wallet])
+            try:
+                rpc_client.call("unloadwallet", [wallet, False])
+            except Exception:
+                rpc_client.call("unloadwallet", [wallet])
     except Exception:
         pass
     mark_wallet_deleted(wallet)
@@ -799,10 +858,6 @@ def api_create_wallet(req: CreateWalletRequest):
             status_code=400,
             detail="지갑 이름을 입력하세요 (1~60자).",
         )
-    if re.fullmatch(r"[A-Za-z0-9_\-\.]{1,50}", display_name):
-        wname = display_name
-    else:
-        wname = f"vault_{int(time.time())}"
 
     # Reject any accidental private keys
     raw_joined = " ".join(
@@ -904,6 +959,17 @@ def api_create_wallet(req: CreateWalletRequest):
         checked_change = change_info["descriptor"]
     except BitcoinRPCError as e:
         raise HTTPException(status_code=400, detail=f"디스크립터 검증 실패 (getdescriptorinfo): {e}")
+
+    # Deterministic node wallet name from receive descriptor to prevent duplicate folders on re-import
+    wname = f"vault_{hashlib.sha256(checked_recv.encode('utf-8')).hexdigest()[:12]}"
+    if re.fullmatch(r"[A-Za-z0-9_\-\.]{1,50}", display_name):
+        try:
+            wdir = rpc_client.call("listwalletdir") or {}
+            dir_names = {w.get("name") for w in wdir.get("wallets", []) if w.get("name")}
+            if display_name in dir_names:
+                wname = display_name
+        except Exception:
+            pass
 
     # Create or load Watch-Only wallet (disable_private_keys=True, blank=True, descriptors=True)
     try:
@@ -1095,31 +1161,16 @@ def api_wallet_overview(wallet: str):
     except Exception:
         dir_names = []
 
-    all_visible = []
-    for n in loaded_list + dir_names:
-        if n and n not in all_visible:
-            wm = db_meta.get(n)
-            if wm and int(wm.get("deleted") or 0) == 1:
-                continue
-            all_visible.append(n)
+    node_set = set(loaded_list) | set(dir_names)
+    all_visible = [
+        n for n, wm in db_meta.items()
+        if int(wm.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+    ]
 
     portfolio = []
     for lw in all_visible:
         wm = db_meta.get(lw)
         is_loaded = lw in loaded_list
-        if not wm and is_loaded:
-            det = rpc_client.detect_wallet_meta_from_node(lw)
-            upsert_wallet_meta(
-                name=lw,
-                script_type=det["script_type"],
-                address_type=det["address_type"],
-                label_badge=det["label_badge"],
-                is_multisig=det["is_multisig"],
-                m_required=det["m_required"],
-                n_total=det["n_total"],
-                descriptors=det["descriptors"],
-            )
-            wm = get_wallet_meta(lw)
 
         try:
             descs = json.loads((wm or {}).get("descriptors_json") or "[]")

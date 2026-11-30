@@ -8,7 +8,14 @@ from typing import Any, Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
 
-from backend.db import BASE_DIR as _DATA_DIR, get_app_setting, get_cache, set_app_setting, set_cache
+from backend.db import (
+    BASE_DIR as _DATA_DIR,
+    get_app_setting,
+    get_cache,
+    is_vault_unlocked,
+    set_app_setting,
+    set_cache,
+)
 
 if getattr(sys, "frozen", False):
     load_dotenv(os.path.join(_DATA_DIR, ".env"))
@@ -20,7 +27,8 @@ NODE_HOST_LOCAL = os.getenv("NODE_HOST_LOCAL", "umbrel.local").strip()
 NODE_HOST_VPN = os.getenv("NODE_HOST_VPN", "").strip() or (NODE_HOST if NODE_HOST != NODE_HOST_LOCAL else "")
 RPC_PORT = int(os.getenv("RPC_PORT", "8332"))
 RPC_USER = os.getenv("RPC_USER", "umbrel")
-RPC_PASS = os.getenv("RPC_PASS", "")
+_BOOT_ENV_RPC_PASS = os.getenv("RPC_PASS", "").strip()
+RPC_PASS = ""
 ELECTRS_PORT = int(os.getenv("ELECTRS_PORT", "50001"))
 DEFAULT_WALLET = os.getenv("DEFAULT_WALLET", "my_watchonly")
 
@@ -501,6 +509,65 @@ def get_node_config() -> Dict[str, Any]:
     }
 
 
+def _write_sanitized_env():
+    env_path = os.path.join(_DATA_DIR, ".env") if getattr(sys, "frozen", False) else os.path.join(os.getcwd(), ".env")
+    env_lines = [
+        f"NODE_HOST={NODE_HOST}",
+        f"NODE_HOST_LOCAL={NODE_HOST_LOCAL}",
+        f"NODE_HOST_VPN={NODE_HOST_VPN}",
+        f"RPC_PORT={RPC_PORT}",
+        f"RPC_USER={RPC_USER}",
+        "RPC_PASS=",
+        f"ELECTRS_PORT={ELECTRS_PORT}",
+        f"DEFAULT_WALLET={DEFAULT_WALLET}",
+    ]
+    try:
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(env_lines) + "\n")
+    except OSError:
+        pass
+
+
+def sync_rpc_from_vault():
+    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS, _BOOT_ENV_RPC_PASS
+    if not is_vault_unlocked():
+        return
+
+    vault_pw = get_app_setting("rpc_pass", "") or ""
+    if not vault_pw and _BOOT_ENV_RPC_PASS and _BOOT_ENV_RPC_PASS != "your_rpc_password_here":
+        vault_pw = _BOOT_ENV_RPC_PASS
+        set_app_setting("rpc_pass", vault_pw)
+        set_app_setting("node_host_local", NODE_HOST_LOCAL)
+        set_app_setting("node_host_vpn", NODE_HOST_VPN)
+        set_app_setting("rpc_port", str(RPC_PORT))
+        set_app_setting("electrs_port", str(ELECTRS_PORT))
+        set_app_setting("rpc_user", RPC_USER)
+        _BOOT_ENV_RPC_PASS = ""
+        _write_sanitized_env()
+
+    NODE_HOST_LOCAL = (get_app_setting("node_host_local", NODE_HOST_LOCAL) or NODE_HOST_LOCAL).strip()
+    NODE_HOST_VPN = (get_app_setting("node_host_vpn", NODE_HOST_VPN) or NODE_HOST_VPN).strip()
+    NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
+    RPC_PORT = int(get_app_setting("rpc_port", str(RPC_PORT)) or RPC_PORT)
+    ELECTRS_PORT = int(get_app_setting("electrs_port", str(ELECTRS_PORT)) or ELECTRS_PORT)
+    RPC_USER = (get_app_setting("rpc_user", RPC_USER) or RPC_USER).strip()
+    RPC_PASS = vault_pw
+
+    rpc_client.port = RPC_PORT
+    rpc_client.user = RPC_USER
+    rpc_client.password = RPC_PASS
+    rpc_client.session.auth = (RPC_USER, RPC_PASS)
+    electrs_client.port = ELECTRS_PORT
+    apply_network_mode()
+
+
+def clear_rpc_in_memory():
+    global RPC_PASS
+    RPC_PASS = ""
+    rpc_client.password = ""
+    rpc_client.session.auth = ("", "")
+
+
 def update_node_config(
     local_host: str,
     vpn_host: str,
@@ -520,28 +587,22 @@ def update_node_config(
     if rpc_pass is not None and rpc_pass.strip() != "":
         RPC_PASS = rpc_pass.strip()
 
+    if is_vault_unlocked():
+        set_app_setting("node_host_local", NODE_HOST_LOCAL)
+        set_app_setting("node_host_vpn", NODE_HOST_VPN)
+        set_app_setting("rpc_port", str(RPC_PORT))
+        set_app_setting("electrs_port", str(ELECTRS_PORT))
+        set_app_setting("rpc_user", RPC_USER)
+        if RPC_PASS:
+            set_app_setting("rpc_pass", RPC_PASS)
+
     rpc_client.port = RPC_PORT
     rpc_client.user = RPC_USER
     rpc_client.password = RPC_PASS
     rpc_client.session.auth = (RPC_USER, RPC_PASS)
     electrs_client.port = ELECTRS_PORT
 
-    env_path = os.path.join(_DATA_DIR, ".env") if getattr(sys, "frozen", False) else os.path.join(os.getcwd(), ".env")
-    env_lines = [
-        f"NODE_HOST={NODE_HOST}",
-        f"NODE_HOST_LOCAL={NODE_HOST_LOCAL}",
-        f"NODE_HOST_VPN={NODE_HOST_VPN}",
-        f"RPC_PORT={RPC_PORT}",
-        f"RPC_USER={RPC_USER}",
-        f"RPC_PASS={RPC_PASS}",
-        f"ELECTRS_PORT={ELECTRS_PORT}",
-        f"DEFAULT_WALLET={DEFAULT_WALLET}",
-    ]
-    try:
-        with open(env_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(env_lines) + "\n")
-    except OSError:
-        pass
+    _write_sanitized_env()
 
     net = apply_network_mode()
     return {**get_node_config(), "network": net}
