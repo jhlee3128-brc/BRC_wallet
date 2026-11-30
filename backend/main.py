@@ -582,13 +582,16 @@ def api_node_status():
 def api_list_wallets():
     loaded = []
     in_dir = []
+    node_queried = False
     try:
         loaded = rpc_client.call("listwallets") or []
+        node_queried = True
     except Exception:
         pass
     try:
         wdir = rpc_client.call("listwalletdir") or {}
         in_dir = [w.get("name") for w in wdir.get("wallets", []) if w.get("name")]
+        node_queried = True
     except Exception:
         pass
 
@@ -596,7 +599,7 @@ def api_list_wallets():
     node_set = set(loaded) | set(in_dir)
     all_names = [
         n for n, m in db_meta.items()
-        if int(m.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+        if int(m.get("deleted") or 0) == 0 and (not node_queried or n in node_set)
     ]
 
     wallets_out = []
@@ -1151,20 +1154,23 @@ def api_wallet_overview(wallet: str):
     db_meta = get_all_wallets_meta()
     total_all_sats = 0
     counted_wallets = 0
+    node_queried = False
     try:
         loaded_list = rpc_client.call("listwallets") or []
+        node_queried = True
     except Exception:
         loaded_list = [wallet]
     try:
         wdir = rpc_client.call("listwalletdir") or {}
         dir_names = [w.get("name") for w in wdir.get("wallets", []) if w.get("name")]
+        node_queried = True
     except Exception:
         dir_names = []
 
     node_set = set(loaded_list) | set(dir_names)
     all_visible = [
         n for n, wm in db_meta.items()
-        if int(wm.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+        if int(wm.get("deleted") or 0) == 0 and (not node_queried or n in node_set)
     ]
 
     portfolio = []
