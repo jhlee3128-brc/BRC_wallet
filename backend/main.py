@@ -680,7 +680,23 @@ def api_reorder_wallets(req: ReorderWalletsRequest):
 
 
 @app.delete("/api/wallets/{wallet}")
-def api_delete_wallet(wallet: str):
+def api_delete_wallet(wallet: str, unload_node: bool = False):
+    if unload_node:
+        try:
+            loaded = rpc_client.call("listwallets") or []
+            if wallet in loaded:
+                try:
+                    rpc_client.call("unloadwallet", [wallet, False])
+                except Exception:
+                    rpc_client.call("unloadwallet", [wallet])
+        except Exception:
+            pass
+    mark_wallet_deleted(wallet)
+    return {"ok": True, "deleted": wallet, "unloaded_node": unload_node}
+
+
+@app.post("/api/wallets/{wallet}/unload")
+def api_unload_wallet_from_node(wallet: str):
     try:
         loaded = rpc_client.call("listwallets") or []
         if wallet in loaded:
@@ -688,10 +704,9 @@ def api_delete_wallet(wallet: str):
                 rpc_client.call("unloadwallet", [wallet, False])
             except Exception:
                 rpc_client.call("unloadwallet", [wallet])
-    except Exception:
-        pass
-    mark_wallet_deleted(wallet)
-    return {"ok": True, "deleted": wallet}
+    except BitcoinRPCError as e:
+        raise HTTPException(status_code=502, detail=f"노드 언로드 실패: {e}")
+    return {"ok": True, "unloaded": wallet}
 
 
 @app.get("/api/wallets/{wallet}/export-descriptor")
@@ -979,6 +994,7 @@ def api_create_wallet(req: CreateWalletRequest):
             pass
 
     # Create or load Watch-Only wallet (disable_private_keys=True, blank=True, descriptors=True)
+    wallet_already_existed = False
     try:
         rpc_client.call(
             "createwallet",
@@ -988,6 +1004,7 @@ def api_create_wallet(req: CreateWalletRequest):
     except BitcoinRPCError as e:
         msg = str(e).lower()
         if "already exists" in msg or "database already exists" in msg:
+            wallet_already_existed = True
             try:
                 loaded = rpc_client.call("listwallets") or []
                 if wname not in loaded:
@@ -996,6 +1013,24 @@ def api_create_wallet(req: CreateWalletRequest):
                 pass
         else:
             raise HTTPException(status_code=400, detail=f"워치온리 지갑 생성 실패: {e}")
+
+    # Check if the existing node wallet already contains the exact same descriptors (multi-PC attach without rescan)
+    attached_existing = False
+    if wallet_already_existed:
+        try:
+            existing_res = rpc_client.call("listdescriptors", [], wallet=wname, timeout=10.0) or {}
+            existing_descs = {
+                d.get("desc", "").split("#")[0]
+                for d in existing_res.get("descriptors", [])
+                if d.get("desc")
+            }
+            if (
+                checked_recv.split("#")[0] in existing_descs
+                and checked_change.split("#")[0] in existing_descs
+            ):
+                attached_existing = True
+        except Exception:
+            pass
 
     import_payload = [
         {
@@ -1028,6 +1063,31 @@ def api_create_wallet(req: CreateWalletRequest):
         descriptors=[checked_recv, checked_change],
     )
     rename_wallet_display(wname, display_name)
+
+    if attached_existing:
+        if req.mode != "easy":
+            try:
+                det = rpc_client.detect_wallet_meta_from_node(wname)
+                upsert_wallet_meta(
+                    name=wname,
+                    script_type=det["script_type"],
+                    address_type=det["address_type"],
+                    label_badge=det["label_badge"],
+                    is_multisig=det["is_multisig"],
+                    m_required=det["m_required"],
+                    n_total=det["n_total"],
+                    descriptors=[checked_recv, checked_change],
+                )
+            except Exception:
+                pass
+        return {
+            "wallet": get_wallet_meta(wname),
+            "receive_descriptor": checked_recv,
+            "change_descriptor": checked_change,
+            "attached_existing": True,
+            "scanning_in_background": False,
+            "import_result": None,
+        }
 
     # If scan_ts == "now", import synchronously; if historical scan (0 or timestamp), run in background thread if it takes > 3s
     import_result_holder: Dict[str, Any] = {"done": False, "error": None, "result": None}
@@ -1065,6 +1125,7 @@ def api_create_wallet(req: CreateWalletRequest):
         "wallet": get_wallet_meta(wname),
         "receive_descriptor": checked_recv,
         "change_descriptor": checked_change,
+        "attached_existing": False,
         "scanning_in_background": not import_result_holder["done"],
         "import_result": import_result_holder["result"],
     }

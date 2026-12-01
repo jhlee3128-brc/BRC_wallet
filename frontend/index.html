@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BRC wallet — Watch-Only Bitcoin</title>
   <link rel="icon" type="image/png" href="/static/icon.png?v=3" />
-  <link rel="stylesheet" href="/static/styles.css?v=46" />
+  <link rel="stylesheet" href="/static/styles.css?v=47" />
 </head>
 <body>
   <!-- Startup Splash Screen -->
@@ -142,13 +142,13 @@
             <div class="grid-3" style="margin-bottom: 16px;">
               <!-- Confirmed Balance Card -->
               <div class="cyber-card">
-                <div class="card-header">
+                <div class="card-header ov-vault-header">
                   <span id="ov-selected-wallet-title" class="card-title">VAULT</span>
+                  <span id="ov-wallet-type" class="cyber-badge ov-type-badge" title="">BIP84 Native SegWit</span>
                 </div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px;">
-                  <span id="ov-wallet-name" class="cyber-badge badge-cyan">my_watchonly</span>
-                  <span id="ov-wallet-type" class="cyber-badge">BIP84 Native SegWit</span>
-                  <span id="ov-wallet-mfp" class="cyber-badge" title="Master Fingerprint">MFP: -</span>
+                <div class="ov-vault-meta">
+                  <span id="ov-wallet-name" class="cyber-badge badge-cyan ov-name-badge">my_watchonly</span>
+                  <span id="ov-wallet-mfp" class="cyber-badge mfp-pill" title="Master Fingerprint">MFP: -</span>
                 </div>
                 <div id="ov-trusted-btc" class="hero-balance">0.0000 0000 BTC</div>
                 <div id="ov-trusted-sats" class="hero-sub">0 sats</div>
@@ -1165,7 +1165,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/i18n.js?v=11"></script>
-  <script src="/static/app.js?v=86"></script>
+  <script src="/static/i18n.js?v=12"></script>
+  <script src="/static/app.js?v=88"></script>
 </body>
 </html>

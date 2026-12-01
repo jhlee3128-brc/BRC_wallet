@@ -42,6 +42,7 @@
     "완료": { ko: "완료", en: "Ready", jp: "完了" },
     "언로드 (클릭 시 로드)": { ko: "언로드", en: "Unloaded", jp: "未ロード" },
     "언로드": { ko: "언로드", en: "Unloaded", jp: "未ロード" },
+    "노드 언로드": { ko: "노드 언로드", en: "Unload Node", jp: "ノード解除" },
     "활성": { ko: "활성", en: "Active", jp: "選択中" },
     "미포함": { ko: "없음", en: "None", jp: "なし" },
     "MFP: 미포함": { ko: "MFP: 없음", en: "MFP: None", jp: "MFP: なし" },
@@ -554,16 +555,28 @@
       jp: () => `トランザクション送信完了`
     },
     {
+      re: /^\[VAULT_ATTACHED\]\s*기존 노드 지갑\s*'(.+)'\s*즉시 연결 완료$/,
+      ko: (m) => `기존 노드 지갑 '${m[1]}' 즉시 연결 완료`,
+      en: (m) => `Attached existing node vault '${m[1]}'`,
+      jp: (m) => `既存ノードウォレット '${m[1]}' に即時接続完了`
+    },
+    {
       re: /^\[VAULT_CREATED\]\s*워치온리 지갑\s*'(.+)'\s*등록 완료$/,
       ko: (m) => `'${m[1]}' 지갑 등록 완료`,
       en: (m) => `Vault '${m[1]}' registered`,
       jp: (m) => `'${m[1]}' ウォレット登録完了`
     },
     {
+      re: /^\[UNLOADED\]\s*'(.+)'\s*노드 언로드 완료$/,
+      ko: (m) => `'${m[1]}' 노드 언로드 완료`,
+      en: (m) => `Vault '${m[1]}' unloaded from node`,
+      jp: (m) => `'${m[1]}' ノード解除完了`
+    },
+    {
       re: /^\[DELETED\]\s*'(.+)'\s*지갑 삭제 완료$/,
-      ko: (m) => `'${m[1]}' 지갑 삭제 완료`,
-      en: (m) => `Vault '${m[1]}' deleted`,
-      jp: (m) => `'${m[1]}' ウォレット削除完了`
+      ko: (m) => `'${m[1]}' 이 PC에서 삭제 완료`,
+      en: (m) => `Vault '${m[1]}' removed from this PC`,
+      jp: (m) => `'${m[1]}' をこのPCから削除完了`
     },
     {
       re: /^\[RESCAN_STARTED\]\s*블록\s*(#[0-9,]+)부터 재스캔을 시작했습니다\.$/,
@@ -684,6 +697,18 @@
       ko: (m) => `'${m[1]}' 재스캔 시작 블록 번호 입력 · 0 입력 시 전체 스캔:`,
       en: (m) => `Enter rescan start block height for '${m[1]}' · 0 for genesis:`,
       jp: (m) => `'${m[1]}' の再スキャン開始ブロック高を入力 · 0で全スキャン:`
+    },
+    {
+      re: /^'(.+)'\s*지갑을 노드에서 언로드하시겠습니까\?[\s\S]*$/,
+      ko: (m) => `'${m[1]}' 지갑을 노드에서 언로드하시겠습니까?\n(노드 메모리/블록 추적이 중단되며 다른 PC에서도 언로드됩니다. 다시 선택하면 자동 로드됩니다.)`,
+      en: (m) => `Unload vault '${m[1]}' from the node?\n(Stops node memory/block tracking across all PCs. Selecting it again auto-reloads it.)`,
+      jp: (m) => `'${m[1]}' をノードからアンロードしますか？\n(ノードのメモリ・追跡が停止し他のPCでも未ロードになります。再選択で自動ロードされます。)`
+    },
+    {
+      re: /^정말로\s*'(.+)'\s*지갑을 이 PC에서 삭제하시겠습니까\?[\s\S]*$/,
+      ko: (m) => `'${m[1]}' 지갑을 이 PC에서 삭제하시겠습니까?\n(로컬 메타데이터만 삭제되며 노드 지갑과 다른 PC에는 영향이 없습니다.)`,
+      en: (m) => `Remove vault '${m[1]}' from this PC?\n(Deletes local metadata only; node wallet and other PCs are unaffected.)`,
+      jp: (m) => `'${m[1]}' をこのPCから削除しますか？\n(ローカルデータのみ削除され、ノードや他のPCには影響しません。)`
     },
     {
       re: /^정말로\s*'(.+)'\s*지갑을 삭제하시겠습니까\?[\s\S]*$/,

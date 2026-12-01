@@ -813,6 +813,148 @@ html, body {
   margin-left: auto;
 }
 
+/* Multisig-safe Compact MFP Pills, Vault Hero Row & Wallet Manager Rows */
+.ov-vault-header {
+  gap: 8px;
+}
+
+.ov-type-badge {
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ov-vault-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+  margin-bottom: 14px;
+  min-width: 0;
+}
+
+.ov-name-badge {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mfp-pill {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  letter-spacing: 0.2px;
+}
+
+.mfp-pill.has-more {
+  cursor: help;
+}
+
+.mfp-more-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 3px;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(16, 185, 129, 0.22);
+  color: inherit;
+}
+
+.mfp-floating-tooltip {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--bg-panel);
+  border: 1px solid var(--neon-cyan);
+  color: var(--text-main);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  white-space: nowrap;
+  transform: translate(-50%, -100%);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.mfp-floating-tooltip.visible {
+  opacity: 1;
+}
+
+.wallet-manage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-mid);
+  cursor: grab;
+  transition: border-color 0.12s, opacity 0.12s;
+}
+
+.wallet-manage-row.qr-active {
+  background: var(--bg-panel-alt);
+  border-color: var(--neon-cyan);
+}
+
+.wallet-manage-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.wallet-manage-text {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.wallet-manage-name {
+  font-weight: 700;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wallet-manage-sub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.wallet-manage-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.wallet-manage-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+}
+
+#ov-portfolio-body td {
+  white-space: nowrap;
+}
+
 .flow-toolbar .cyber-select,
 .cyber-table .cyber-select,
 .cyber-table .cyber-input {

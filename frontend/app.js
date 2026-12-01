@@ -273,6 +273,68 @@ async function switchTab(tabName, opts = {}) {
   if (tabName === "psbt") await loadPsbtTab();
 }
 
+function parseMfpList(mfpStr) {
+  if (!mfpStr) return [];
+  return String(mfpStr)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+function formatMfpCompactText(mfpStr) {
+  const list = parseMfpList(mfpStr);
+  if (list.length === 0) return "";
+  if (list.length === 1) return list[0];
+  return `${list[0]} +${list.length - 1}`;
+}
+
+function renderMfpBadgeHtml(mfpStr, withPrefix = false) {
+  const list = parseMfpList(mfpStr);
+  if (list.length === 0) {
+    return withPrefix
+      ? `<span class="cyber-badge tag-Unknown mfp-pill">MFP: 미포함</span>`
+      : `<span style="color:var(--text-dim);">미포함</span>`;
+  }
+  const fullList = list.join(" · ");
+  const head = withPrefix ? `MFP: ${list[0]}` : list[0];
+  if (list.length === 1) {
+    return `<span class="cyber-badge badge-green mfp-pill" title="MFP: ${escHtml(fullList)}">${escHtml(head)}</span>`;
+  }
+  return `<span class="cyber-badge badge-green mfp-pill has-more" data-mfp-full="${escHtml(fullList)}" title="MFP (${list.length}): ${escHtml(fullList)}">${escHtml(head)}<span class="mfp-more-count">+${list.length - 1}</span></span>`;
+}
+
+(function initMfpFloatingTooltip() {
+  let tipEl = null;
+  function ensureTip() {
+    if (!tipEl) {
+      tipEl = document.createElement("div");
+      tipEl.className = "mfp-floating-tooltip";
+      document.body.appendChild(tipEl);
+    }
+    return tipEl;
+  }
+  document.addEventListener("mouseover", (e) => {
+    const target = e.target && e.target.closest ? e.target.closest("[data-mfp-full]") : null;
+    if (!target) return;
+    const text = target.getAttribute("data-mfp-full");
+    if (!text) return;
+    const el = ensureTip();
+    el.textContent = `MFP: ${text}`;
+    const rect = target.getBoundingClientRect();
+    const cx = Math.max(120, Math.min(window.innerWidth - 120, rect.left + rect.width / 2));
+    el.style.left = `${cx}px`;
+    el.style.top = `${Math.max(36, rect.top - 8)}px`;
+    el.classList.add("visible");
+  });
+  document.addEventListener("mouseout", (e) => {
+    const target = e.target && e.target.closest ? e.target.closest("[data-mfp-full]") : null;
+    if (!target || !tipEl) return;
+    if (e.relatedTarget && target.contains(e.relatedTarget)) return;
+    tipEl.classList.remove("visible");
+  });
+  window.addEventListener("scroll", () => { if (tipEl) tipEl.classList.remove("visible"); }, true);
+})();
+
 function updateTopbarSummary() {
   const wNameEl = document.getElementById("ov-wallet-name");
   const wTypeEl = document.getElementById("ov-wallet-type");
@@ -280,24 +342,51 @@ function updateTopbarSummary() {
   const balEl = document.getElementById("topbar-balance-val");
 
   if (state.activeWalletMeta) {
-    if (wNameEl) wNameEl.textContent = state.activeWalletMeta.display_name || state.activeWalletMeta.name;
-    if (wTypeEl) wTypeEl.textContent = state.activeWalletMeta.label_badge || state.activeWalletMeta.address_type;
+    const dispName = state.activeWalletMeta.display_name || state.activeWalletMeta.name;
+    const typeLabel = state.activeWalletMeta.label_badge || state.activeWalletMeta.address_type;
+    if (wNameEl) {
+      wNameEl.textContent = dispName;
+      wNameEl.title = dispName;
+    }
+    if (wTypeEl) {
+      wTypeEl.textContent = typeLabel;
+      wTypeEl.title = typeLabel;
+    }
     if (wMfpEl) {
-      const mfp = state.activeWalletMeta.mfp;
-      if (mfp) {
-        wMfpEl.textContent = `MFP: ${mfp}`;
-        wMfpEl.className = "cyber-badge badge-green";
+      const mfpList = parseMfpList(state.activeWalletMeta.mfp);
+      if (mfpList.length > 0) {
+        const fullList = mfpList.join(" · ");
+        wMfpEl.className = `cyber-badge badge-green mfp-pill${mfpList.length > 1 ? " has-more" : ""}`;
+        if (mfpList.length > 1) {
+          wMfpEl.innerHTML = `${escHtml(`MFP: ${mfpList[0]}`)}<span class="mfp-more-count">+${mfpList.length - 1}</span>`;
+          wMfpEl.setAttribute("data-mfp-full", fullList);
+          wMfpEl.title = `MFP (${mfpList.length}): ${fullList}`;
+        } else {
+          wMfpEl.textContent = `MFP: ${mfpList[0]}`;
+          wMfpEl.removeAttribute("data-mfp-full");
+          wMfpEl.title = `MFP: ${fullList}`;
+        }
       } else {
         wMfpEl.textContent = "MFP: 미포함";
-        wMfpEl.className = "cyber-badge tag-Unknown";
+        wMfpEl.className = "cyber-badge tag-Unknown mfp-pill";
+        wMfpEl.removeAttribute("data-mfp-full");
+        wMfpEl.title = "Master Fingerprint";
       }
     }
   } else {
-    if (wNameEl) wNameEl.textContent = "-";
-    if (wTypeEl) wTypeEl.textContent = "-";
+    if (wNameEl) {
+      wNameEl.textContent = "-";
+      wNameEl.title = "";
+    }
+    if (wTypeEl) {
+      wTypeEl.textContent = "-";
+      wTypeEl.title = "";
+    }
     if (wMfpEl) {
       wMfpEl.textContent = "MFP: -";
-      wMfpEl.className = "cyber-badge";
+      wMfpEl.className = "cyber-badge mfp-pill";
+      wMfpEl.removeAttribute("data-mfp-full");
+      wMfpEl.title = "Master Fingerprint";
     }
   }
 
@@ -535,7 +624,8 @@ async function loadWallets(preferredWallet = null) {
     state.wallets.forEach((w) => {
       const opt = document.createElement("option");
       opt.value = w.name;
-      opt.textContent = `${w.display_name || w.name} [${w.mfp || "MFP 미포함"}]`;
+      const compactMfp = formatMfpCompactText(w.mfp);
+      opt.textContent = `${w.display_name || w.name} [${compactMfp || "MFP 미포함"}]`;
       sel.appendChild(opt);
       if (psbtSel) psbtSel.appendChild(opt.cloneNode(true));
     });
@@ -646,7 +736,7 @@ async function loadOverview() {
               ${escHtml(pw.display_name || pw.name)}
             </td>
             <td><span class="cyber-badge badge-orange">${pw.label_badge}</span></td>
-            <td class="mono">${pw.mfp ? `<span class="cyber-badge badge-green">${pw.mfp}</span>` : '<span style="color:var(--text-dim);">미포함</span>'}</td>
+            <td class="mono">${renderMfpBadgeHtml(pw.mfp, false)}</td>
             <td class="mono" style="font-weight:700;color:var(--neon-green);">${fmtDualAmount(pw.trusted_sats)}</td>
             <td class="mono" style="min-width:130px;">
               <div style="display:flex;align-items:center;gap:8px;">
@@ -3238,7 +3328,11 @@ async function submitCreateNewWallet() {
     });
 
     document.getElementById("modal-new-wallet").classList.add("hidden");
-    showToast(`[VAULT_CREATED] 워치온리 지갑 '${name}' 등록 완료`);
+    if (res.attached_existing) {
+      showToast(`[VAULT_ATTACHED] 기존 노드 지갑 '${name}' 즉시 연결 완료`);
+    } else {
+      showToast(`[VAULT_CREATED] 워치온리 지갑 '${name}' 등록 완료`);
+    }
     await loadWallets(res.wallet?.name || name);
   } catch (e) {
     showToast(`지갑 생성 실패: ${e.message}`, true);
@@ -3260,8 +3354,7 @@ function renderManageWalletsList() {
     const row = document.createElement("div");
     row.draggable = true;
     row.dataset.idx = String(idx);
-    row.style.cssText =
-      `display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;background:${isQrActive ? "var(--bg-panel-alt)" : "var(--bg-input)"};border:1px solid ${isQrActive ? "var(--neon-cyan)" : "var(--border-mid)"};cursor:grab;transition:border-color 0.12s, opacity 0.12s;`;
+    row.className = `wallet-manage-row${isQrActive ? " qr-active" : ""}`;
 
     row.addEventListener("dragstart", (e) => {
       dragSrcWalletIdx = idx;
@@ -3278,11 +3371,11 @@ function renderManageWalletsList() {
       row.style.borderColor = "var(--neon-cyan)";
     });
     row.addEventListener("dragleave", () => {
-      row.style.borderColor = "var(--border-mid)";
+      row.style.borderColor = "";
     });
     row.addEventListener("drop", async (e) => {
       e.preventDefault();
-      row.style.borderColor = "var(--border-mid)";
+      row.style.borderColor = "";
       if (dragSrcWalletIdx === null || dragSrcWalletIdx === idx) return;
       const arr = [...state.wallets];
       const [moved] = arr.splice(dragSrcWalletIdx, 1);
@@ -3302,18 +3395,22 @@ function renderManageWalletsList() {
     });
 
     row.innerHTML = `
-      <div style="display:flex;align-items:center;gap:10px;">
-        <span class="mono" style="color:var(--text-dim);font-size:15px;user-select:none;" title="드래그하여 순서 변경">☰</span>
-        <div>
-          <div class="mono" style="font-weight:700;font-size:13px;">${escHtml(disp)}</div>
-          <div class="mono" style="font-size:11px;color:var(--text-muted);">${escHtml(w.label_badge)}${w.mfp ? " · MFP: " + escHtml(w.mfp) : ""}</div>
+      <div class="wallet-manage-info">
+        <span class="mono" style="color:var(--text-dim);font-size:15px;user-select:none;flex-shrink:0;" title="드래그하여 순서 변경">☰</span>
+        <div class="wallet-manage-text">
+          <div class="mono wallet-manage-name" title="${escHtml(disp)}">${escHtml(disp)}</div>
+          <div class="mono wallet-manage-sub">
+            <span class="wallet-manage-type" title="${escHtml(w.label_badge)}">${escHtml(w.label_badge)}</span>
+            ${w.mfp ? renderMfpBadgeHtml(w.mfp, true) : ""}
+          </div>
         </div>
       </div>
-      <div style="display:flex;gap:6px;">
+      <div class="wallet-manage-actions">
         <button class="cyber-btn sm" onclick="rescanWalletFromManager('${w.name}', '${disp.replace(/'/g, "\\'")}')">재스캔</button>
         <button class="cyber-btn sm ${isQrActive ? "primary" : ""}" onclick="showWalletDescriptorQr('${w.name}', '${disp.replace(/'/g, "\\'")}')">QR</button>
         <button class="cyber-btn sm" onclick="exportWalletDescriptor('${w.name}', '${disp.replace(/'/g, "\\'")}')">백업</button>
         <button class="cyber-btn sm" onclick="renameWalletFromManager('${w.name}', '${disp.replace(/'/g, "\\'")}')">이름</button>
+        ${w.loaded ? `<button class="cyber-btn sm" onclick="unloadWalletFromNode('${w.name}', '${disp.replace(/'/g, "\\'")}')">노드 언로드</button>` : ""}
         <button class="cyber-btn sm crimson" onclick="deleteRegisteredWallet('${w.name}', '${disp.replace(/'/g, "\\'")}')">삭제</button>
       </div>
     `;
@@ -3466,8 +3563,35 @@ window.renameWalletFromManager = async function (walletName, currentDisplay) {
   }
 };
 
+window.unloadWalletFromNode = async function (walletName, displayName) {
+  if (!confirm(`'${displayName}' 지갑을 노드에서 언로드하시겠습니까?\n(노드 메모리/블록 추적이 중단되며 다른 PC에서도 언로드됩니다. 다시 선택하면 자동 로드됩니다.)`)) {
+    return;
+  }
+  try {
+    await apiCall(`/api/wallets/${encodeURIComponent(walletName)}/unload`, { method: "POST" });
+    const data = await apiCall("/api/wallets");
+    state.wallets = data.wallets || [];
+    if (state.activeWallet === walletName) {
+      const otherLoaded = state.wallets.find((w) => w.name !== walletName && w.loaded);
+      if (otherLoaded) {
+        await loadWallets(otherLoaded.name);
+      } else {
+        state.activeWallet = "";
+        state.activeWalletMeta = null;
+        clearDisconnectedWalletState();
+      }
+    } else if (state.activeWallet) {
+      await loadWallets(state.activeWallet);
+    }
+    renderManageWalletsList();
+    showToast(`[UNLOADED] '${displayName}' 노드 언로드 완료`);
+  } catch (e) {
+    showToast(`노드 언로드 실패: ${e.message}`, true);
+  }
+};
+
 window.deleteRegisteredWallet = async function (walletName, displayName) {
-  if (!confirm(`정말로 '${displayName}' 지갑을 삭제하시겠습니까?\n(로컬 메타데이터가 삭제되고 노드에서 언로드됩니다)`)) {
+  if (!confirm(`정말로 '${displayName}' 지갑을 이 PC에서 삭제하시겠습니까?\n(이 PC의 로컬 메타데이터만 삭제되며 노드 지갑과 다른 PC에는 영향이 없습니다)`)) {
     return;
   }
   try {
