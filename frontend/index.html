@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>BRC wallet — Watch-Only Bitcoin</title>
   <link rel="icon" type="image/png" href="/static/icon.png?v=3" />
-  <link rel="stylesheet" href="/static/styles.css?v=45" />
+  <link rel="stylesheet" href="/static/styles.css?v=46" />
 </head>
 <body>
   <!-- Startup Splash Screen -->
@@ -285,8 +285,8 @@
                   </div>
                 </div>
 
-                <div class="grid-2" style="margin-bottom:16px;">
-                  <div>
+                <div class="receive-amount-row">
+                  <div class="receive-amount-field">
                     <div class="hud-micro-label">
                       <span>요청 금액 (선택)</span>
                       <select id="rec-amount-unit" class="cyber-select" style="width:74px;padding:2px 6px;font-size:11px;height:22px;">
@@ -299,12 +299,10 @@
                       <button type="button" class="input-clear-btn" onclick="clearInputField('rec-amount-btc')" title="입력 지우기">×</button>
                     </div>
                   </div>
-                  <div style="display:flex;align-items:flex-end;">
-                    <button id="btn-generate-address" class="cyber-btn primary" style="width:100%;">
-                      <svg class="svg-icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                      <span>새 입금 주소 발급</span>
-                    </button>
-                  </div>
+                  <button id="btn-generate-address" class="cyber-btn primary">
+                    <svg class="svg-icon" viewBox="0 0 24 24"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>새 입금 주소 발급</span>
+                  </button>
                 </div>
 
                 <div style="background:var(--bg-input);border:1px solid var(--border-mid);border-radius:4px;padding:16px;">
@@ -522,27 +520,29 @@
                     </select>
 
                     <label class="hud-micro-label">메모</label>
-                    <input id="insp-memo-input" type="text" class="cyber-input" placeholder="메모" style="margin-bottom:12px;" />
+                    <input id="insp-memo-input" type="text" class="cyber-input" placeholder="메모" style="margin-bottom:10px;" />
 
-                    <button id="btn-insp-save-meta" class="cyber-btn primary" style="width:100%;">
-                      저장 및 계보 전파
-                    </button>
+                    <div class="action-bar">
+                      <button id="btn-insp-save-meta" class="cyber-btn sm primary">
+                        저장
+                      </button>
+                    </div>
                   </div>
 
-                  <div id="insp-utxo-actions" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-dim);padding-top:12px;">
-                    <button id="btn-insp-freeze" class="cyber-btn crimson" style="width:100%;">
+                  <div id="insp-utxo-actions" class="action-bar with-divider">
+                    <button id="btn-insp-freeze" class="cyber-btn crimson">
                       UTXO 동결 토글
                     </button>
-                    <button id="btn-insp-spend" class="cyber-btn primary" style="width:100%;">
+                    <button id="btn-insp-spend" class="cyber-btn primary">
                       이 UTXO로 송금
                     </button>
                   </div>
 
-                  <div id="insp-trace-actions" style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border-dim);padding-top:12px;">
-                    <button id="btn-insp-trace-back" class="cyber-btn primary hidden" style="width:100%;">
+                  <div id="insp-trace-actions" class="insp-trace-bar hidden">
+                    <button id="btn-insp-trace-back" class="cyber-btn sm hidden">
                       ← 이전 출처 추적
                     </button>
-                    <button id="btn-insp-trace-fwd" class="cyber-btn primary hidden" style="width:100%;">
+                    <button id="btn-insp-trace-fwd" class="cyber-btn sm hidden">
                       이후 이동 추적 →
                     </button>
                   </div>
@@ -670,9 +670,11 @@
                   </div>
                 </div>
 
-                <button id="btn-create-psbt" class="cyber-btn primary" style="width:100%;">
-                  미서명 PSBT 생성 →
-                </button>
+                <div class="action-bar with-divider">
+                  <button id="btn-create-psbt" class="cyber-btn primary">
+                    미서명 PSBT 생성 →
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -771,9 +773,11 @@
                 </div>
 
                 <div id="psbt-broadcast-box" class="hidden" style="padding-top:12px;border-top:1px solid var(--border-dim);margin-bottom:12px;">
-                  <button id="btn-broadcast-psbt" class="cyber-btn green" style="width:100%;">
-                    트랜잭션 브로드캐스트
-                  </button>
+                  <div class="action-bar">
+                    <button id="btn-broadcast-psbt" class="cyber-btn green">
+                      트랜잭션 브로드캐스트
+                    </button>
+                  </div>
                   <div id="psbt-broadcast-result" class="mono" style="margin-top:10px;font-size:11px;word-break:break-all;"></div>
                 </div>
 
@@ -907,9 +911,11 @@
         </div>
       </div>
 
-      <button id="btn-submit-new-wallet" class="cyber-btn primary" style="width:100%;">
-        워치온리 지갑 생성 및 등록
-      </button>
+      <div class="modal-footer">
+        <button id="btn-submit-new-wallet" class="cyber-btn primary">
+          워치온리 지갑 생성 및 등록
+        </button>
+      </div>
     </div>
   </div>
 
@@ -986,7 +992,9 @@
           <input id="pw-chg-new" type="password" class="cyber-input" placeholder="새 비밀번호" />
           <input id="pw-chg-confirm" type="password" class="cyber-input" placeholder="새 비밀번호 확인" />
         </div>
-        <button type="button" class="cyber-btn sm" style="width:100%;" onclick="submitChangeVaultPassword()">비밀번호 변경</button>
+        <div class="action-bar">
+          <button type="button" class="cyber-btn sm" onclick="submitChangeVaultPassword()">비밀번호 변경</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1032,9 +1040,11 @@
         <input id="reshape-feerate-slider" type="range" min="1" max="150" step="0.5" value="6" style="width:100%;" />
       </div>
 
-      <button id="btn-submit-reshape" class="cyber-btn primary" style="width:100%;">
-        재구성 PSBT 생성 → 보내기 탭으로 이동
-      </button>
+      <div class="modal-footer">
+        <button id="btn-submit-reshape" class="cyber-btn primary">
+          재구성 PSBT 생성 → 보내기 탭으로 이동
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1052,9 +1062,11 @@
         </div>
         <input id="rbf-feerate-slider" type="range" min="2" max="200" step="0.5" value="15" style="width:100%;" />
       </div>
-      <button id="btn-submit-rbf" type="button" class="cyber-btn primary" style="width:100%;">
-        수수료 인상 PSBT 생성 → 콜드월렛 서명
-      </button>
+      <div class="modal-footer">
+        <button id="btn-submit-rbf" type="button" class="cyber-btn primary">
+          수수료 인상 PSBT 생성 → 콜드월렛 서명
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1074,7 +1086,9 @@
           <img id="donate-qr-img" src="" alt="Lightning QR" style="width:220px;height:220px;display:block;image-rendering:pixelated;" />
         </div>
         <div id="donate-addr-text" class="mono" style="width:100%;text-align:center;padding:10px;background:var(--bg-input);border:1px solid var(--border-mid);border-radius:6px;font-size:13px;word-break:break-all;"></div>
-        <button type="button" class="cyber-btn sm" style="width:100%;" onclick="copyText(document.getElementById('donate-addr-text').textContent, '라이트닝 주소')">주소 복사</button>
+        <div class="action-bar center">
+          <button type="button" class="cyber-btn sm" onclick="copyText(document.getElementById('donate-addr-text').textContent, '라이트닝 주소')">주소 복사</button>
+        </div>
       </div>
       <div class="mono" style="margin-top:14px;padding-top:10px;border-top:1px solid var(--border-dim);font-size:10.5px;color:var(--text-dim);text-align:center;line-height:1.5;">
         Built by BRC · MIT License · Provided AS-IS<br />
@@ -1120,9 +1134,11 @@
           <input id="nc-rpc-pass" type="password" class="cyber-input" placeholder="RPC Password" />
         </div>
       </div>
-      <button type="button" class="cyber-btn primary" style="width:100%;" onclick="saveNodeConfig()">
-        저장 및 노드 연결
-      </button>
+      <div class="modal-footer">
+        <button type="button" class="cyber-btn primary" onclick="saveNodeConfig()">
+          저장 및 노드 연결
+        </button>
+      </div>
     </div>
   </div>
 
@@ -1149,7 +1165,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/i18n.js?v=10"></script>
-  <script src="/static/app.js?v=85"></script>
+  <script src="/static/i18n.js?v=11"></script>
+  <script src="/static/app.js?v=86"></script>
 </body>
 </html>

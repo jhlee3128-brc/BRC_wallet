@@ -2326,6 +2326,7 @@ function updateFlowInspector() {
   }
 
   // Backward / Forward trace buttons in inspector
+  const traceAct = document.getElementById("insp-trace-actions");
   const backBtn = document.getElementById("btn-insp-trace-back");
   const fwdBtn = document.getElementById("btn-insp-trace-fwd");
   if (node.can_trace_backward) {
@@ -2339,6 +2340,9 @@ function updateFlowInspector() {
     fwdBtn.onclick = () => traceForwardNode(node);
   } else {
     fwdBtn.classList.add("hidden");
+  }
+  if (traceAct) {
+    traceAct.classList.toggle("hidden", !node.can_trace_backward && !node.can_trace_forward);
   }
 }
 

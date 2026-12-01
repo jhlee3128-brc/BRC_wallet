@@ -126,7 +126,7 @@
     "드래그: 이동 · 휠: 줌": { ko: "드래그: 이동 · 휠: 줌", en: "Drag: Pan · Wheel: Zoom", jp: "ドラッグ: 移動 · ホイール: ズーム" },
     "노드를 선택하세요.": { ko: "노드를 선택하세요", en: "Select a node", jp: "ノードを選択してください" },
     "계보 상속 출처": { ko: "상속 출처", en: "Inherited From", jp: "継承元" },
-    "저장 및 계보 전파": { ko: "저장 및 전파", en: "Save & Propagate", jp: "保存して伝播" },
+    "저장": { ko: "저장", en: "Save", jp: "保存" },
     "UTXO 동결 토글": { ko: "UTXO 동결 전환", en: "Toggle Freeze", jp: "UTXO凍結切替" },
     "UTXO 동결 해제 (Unfreeze)": { ko: "UTXO 동결 해제", en: "Unfreeze UTXO", jp: "UTXO凍結解除" },
     "UTXO 동결 (Freeze)": { ko: "UTXO 동결", en: "Freeze UTXO", jp: "UTXO凍結" },

@@ -731,6 +731,88 @@ html, body {
   font-size: 11px;
 }
 
+.cyber-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Desktop Action Bars & Form Footers */
+.action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.action-bar.with-divider {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-dim);
+}
+
+.action-bar.center {
+  justify-content: center;
+}
+
+.action-bar .cyber-btn {
+  min-width: 96px;
+}
+
+.action-bar .cyber-btn.sm {
+  min-width: 72px;
+}
+
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-dim);
+}
+
+.modal-footer .cyber-btn {
+  min-width: 120px;
+}
+
+.receive-amount-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.receive-amount-row > .receive-amount-field {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.receive-amount-row > .cyber-btn {
+  flex-shrink: 0;
+}
+
+.insp-trace-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-dim);
+  padding-top: 12px;
+}
+
+.insp-trace-bar #btn-insp-trace-back {
+  margin-right: auto;
+}
+
+.insp-trace-bar #btn-insp-trace-fwd {
+  margin-left: auto;
+}
+
 .flow-toolbar .cyber-select,
 .cyber-table .cyber-select,
 .cyber-table .cyber-input {

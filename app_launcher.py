@@ -69,19 +69,36 @@ def _find_app_browser() -> str:
 
 
 def main():
-    # Ensure working directory defaults to project root when .env exists alongside dist/
+    # Ensure stdout/stderr exist in console=False GUI builds (prevents uvicorn logger crashes)
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
+    # Set explicit Windows AppUserModelID so taskbar pins & shortcuts keep the custom icon
+    if os.name == "nt":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BRC.Wallet.App")
+        except Exception:
+            pass
+
+    # Ensure working directory defaults to project root when .env exists alongside dist/ or .app bundle
     if getattr(sys, "frozen", False):
-        exe_dir = os.path.dirname(os.path.abspath(sys.executable))
-        parent_dir = os.path.dirname(exe_dir)
         if not os.path.exists(os.path.join(os.getcwd(), ".env")):
-            if os.path.exists(os.path.join(exe_dir, ".env")):
-                os.chdir(exe_dir)
-            elif os.path.exists(os.path.join(parent_dir, ".env")):
-                os.chdir(parent_dir)
+            cur = os.path.dirname(os.path.abspath(sys.executable))
+            for _ in range(5):
+                if os.path.exists(os.path.join(cur, ".env")):
+                    os.chdir(cur)
+                    break
+                nxt = os.path.dirname(cur)
+                if nxt == cur:
+                    break
+                cur = nxt
 
     server = None
     if not _is_port_open(HOST, PORT):
-        config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning")
+        config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", log_config=None)
         server = uvicorn.Server(config)
         t = threading.Thread(target=server.run, daemon=True)
         t.start()
