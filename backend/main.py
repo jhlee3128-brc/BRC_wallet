@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from backend.db import (
     VALID_TAGS,
+    change_vault_password,
     get_address_meta_map,
     get_all_wallets_meta,
     get_cache,
@@ -98,11 +99,6 @@ async def vault_lock_guard(request: Request, call_next):
     return await call_next(request)
 
 
-@app.on_event("startup")
-def on_startup():
-    init_db()
-
-
 # -----------------------------
 # Helper Utilities
 # -----------------------------
@@ -115,6 +111,10 @@ def btc_from_sats(sats: int) -> float:
 
 
 def ensure_wallet_loaded_and_registered(wallet_name: str) -> Dict[str, Any]:
+    meta = get_wallet_meta(wallet_name)
+    if not meta:
+        raise HTTPException(status_code=404, detail=f"등록되지 않은 지갑입니다: {wallet_name}")
+
     try:
         loaded = rpc_client.call("listwallets") or []
     except BitcoinRPCError as e:
@@ -132,26 +132,11 @@ def ensure_wallet_loaded_and_registered(wallet_name: str) -> Dict[str, Any]:
     except Exception:
         pass
 
-    meta = get_wallet_meta(wallet_name)
-    if not meta:
-        detected = rpc_client.detect_wallet_meta_from_node(wallet_name)
-        upsert_wallet_meta(
-            name=wallet_name,
-            script_type=detected["script_type"],
-            address_type=detected["address_type"],
-            label_badge=detected["label_badge"],
-            is_multisig=detected["is_multisig"],
-            m_required=detected["m_required"],
-            n_total=detected["n_total"],
-            descriptors=detected["descriptors"],
-        )
-        meta = get_wallet_meta(wallet_name)
-    if meta:
-        try:
-            descs = json.loads(meta.get("descriptors_json") or "[]")
-        except Exception:
-            descs = []
-        meta["mfp"] = extract_mfp_from_descriptors(descs)
+    try:
+        descs = json.loads(meta.get("descriptors_json") or "[]")
+    except Exception:
+        descs = []
+    meta["mfp"] = extract_mfp_from_descriptors(descs)
     return meta
 
 
@@ -437,6 +422,11 @@ class VaultUnlockRequest(BaseModel):
     password: str = ""
 
 
+class ChangePasswordRequest(BaseModel):
+    current_password: str = ""
+    new_password: str = ""
+
+
 class NetworkModeRequest(BaseModel):
     mode: str = "auto"
 
@@ -472,6 +462,15 @@ def api_auth_lock():
         "initialized": is_vault_initialized(),
         "unlocked": False,
     }
+
+
+@app.post("/api/auth/change-password")
+def api_auth_change_password(req: ChangePasswordRequest):
+    try:
+        change_vault_password(req.current_password, req.new_password)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {"ok": True}
 
 
 class NodeConfigRequest(BaseModel):
@@ -582,21 +581,29 @@ def api_node_status():
 def api_list_wallets():
     loaded = []
     in_dir = []
+    node_queried = False
     try:
         loaded = rpc_client.call("listwallets") or []
+        node_queried = True
     except Exception:
         pass
     try:
         wdir = rpc_client.call("listwalletdir") or {}
         in_dir = [w.get("name") for w in wdir.get("wallets", []) if w.get("name")]
+        node_queried = True
     except Exception:
         pass
 
     db_meta = get_all_wallets_meta()
     node_set = set(loaded) | set(in_dir)
+    if node_queried:
+        for n in list(db_meta.keys()):
+            if n not in node_set:
+                mark_wallet_deleted(n)
+                db_meta.pop(n, None)
     all_names = [
         n for n, m in db_meta.items()
-        if int(m.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+        if int(m.get("deleted") or 0) == 0 and (not node_queried or n in node_set)
     ]
 
     wallets_out = []
@@ -1151,20 +1158,23 @@ def api_wallet_overview(wallet: str):
     db_meta = get_all_wallets_meta()
     total_all_sats = 0
     counted_wallets = 0
+    node_queried = False
     try:
         loaded_list = rpc_client.call("listwallets") or []
+        node_queried = True
     except Exception:
         loaded_list = [wallet]
     try:
         wdir = rpc_client.call("listwalletdir") or {}
         dir_names = [w.get("name") for w in wdir.get("wallets", []) if w.get("name")]
+        node_queried = True
     except Exception:
         dir_names = []
 
     node_set = set(loaded_list) | set(dir_names)
     all_visible = [
         n for n, wm in db_meta.items()
-        if int(wm.get("deleted") or 0) == 0 and (not node_set or n in node_set)
+        if int(wm.get("deleted") or 0) == 0 and (not node_queried or n in node_set)
     ]
 
     portfolio = []
@@ -1735,35 +1745,61 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
     key = ""
     fp = ""
     path = ""
+    multi_signers: List[Dict[str, str]] = []
+    m_required: Optional[int] = None
 
-    # 1. Try JSON payload (Coldcard / Passport / SeedSigner)
+    # 1. Try JSON payload (Coldcard / Passport / SeedSigner / Coconut Vault)
     if text.startswith("{"):
         try:
             obj = json.loads(text)
-            fp = str(obj.get("xfp") or obj.get("fingerprint") or "").strip().lower()
-            for candidate_section in ("bip84", "bip86", "bip49", "bip44", "p2wsh", "p2sh_p2wsh"):
-                sec = obj.get(candidate_section)
-                if isinstance(sec, dict):
-                    k = sec.get("xpub") or sec.get("zpub") or sec.get("ypub") or sec.get("Zpub") or sec.get("Ypub")
-                    if k:
-                        key = str(k).strip()
-                        path = str(sec.get("deriv") or sec.get("path") or "").strip()
-                        if not fp and sec.get("xfp"):
-                            fp = str(sec["xfp"]).strip().lower()
-                        break
-            if not key:
-                key = str(obj.get("xpub") or obj.get("zpub") or obj.get("ypub") or obj.get("Zpub") or obj.get("Ypub") or "").strip()
-                path = str(obj.get("path") or obj.get("deriv") or obj.get("derivation") or "").strip()
+            if isinstance(obj.get("descriptor"), str):
+                text = obj["descriptor"].strip()
+            else:
+                fp = str(obj.get("xfp") or obj.get("fingerprint") or "").strip().lower()
+                for candidate_section in ("bip84", "bip86", "bip49", "bip44", "p2wsh", "p2sh_p2wsh"):
+                    sec = obj.get(candidate_section)
+                    if isinstance(sec, dict):
+                        k = sec.get("xpub") or sec.get("zpub") or sec.get("ypub") or sec.get("Zpub") or sec.get("Ypub")
+                        if k:
+                            key = str(k).strip()
+                            path = str(sec.get("deriv") or sec.get("path") or "").strip()
+                            if not fp and sec.get("xfp"):
+                                fp = str(sec["xfp"]).strip().lower()
+                            break
+                if not key:
+                    key = str(obj.get("xpub") or obj.get("zpub") or obj.get("ypub") or obj.get("Zpub") or obj.get("Ypub") or "").strip()
+                    path = str(obj.get("path") or obj.get("deriv") or obj.get("derivation") or "").strip()
         except Exception:
             pass
 
-    # 2. Try [fingerprint/path]ext_key or descriptor
+    # 2. Try [fingerprint/path]ext_key or multi-key descriptor
     if not key:
-        origin_match = re.search(r"\[([0-9a-fA-F]{8})([^\]]*)\]([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]+)", text)
-        if origin_match:
-            fp = origin_match.group(1).lower()
-            path = origin_match.group(2).lstrip("/")
-            key = origin_match.group(3)
+        all_origins = re.findall(r"\[([0-9a-fA-F]{8})([^\]]*)\]([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]+)", text)
+        if len(all_origins) >= 2:
+            m_match = re.search(r"(?:sortedmulti|multi)\((\d+)\s*,", text)
+            if m_match:
+                m_required = int(m_match.group(1))
+            seen_keys = set()
+            for o_fp, o_path, o_key in all_origins:
+                if o_key in seen_keys:
+                    continue
+                seen_keys.add(o_key)
+                clean_p = o_path.lstrip("m/").lstrip("/").replace("'", "h")
+                multi_signers.append(
+                    {
+                        "key": o_key,
+                        "fingerprint": o_fp.lower(),
+                        "derivation_path": clean_p,
+                    }
+                )
+            if multi_signers:
+                fp = multi_signers[0]["fingerprint"]
+                path = multi_signers[0]["derivation_path"]
+                key = multi_signers[0]["key"]
+        elif len(all_origins) == 1:
+            fp = all_origins[0][0].lower()
+            path = all_origins[0][1].lstrip("/")
+            key = all_origins[0][2]
         else:
             key_match = re.search(r"([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]{60,})", text)
             if key_match:
@@ -1780,7 +1816,7 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
         try:
             _xpub, prefix = convert_to_xpub(key)
             valid = True
-            detected_type = infer_script_type_from_key(prefix, path, 1)
+            detected_type = infer_script_type_from_key(prefix, path, max(1, len(multi_signers)))
             d_spec = WALLET_SPECS[detected_type]
             detected_label = d_spec["label"]
             is_multisig = bool(d_spec["is_multisig"])
@@ -1794,6 +1830,8 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
         "key": key,
         "fingerprint": fp,
         "derivation_path": path,
+        "signers": multi_signers if len(multi_signers) >= 2 else None,
+        "m_required": m_required,
         "detected_script_type": detected_type,
         "detected_label": detected_label,
         "is_multisig": is_multisig,
@@ -3175,4 +3213,7 @@ if os.path.isdir(FRONTEND_DIR):
 
 @app.get("/")
 def serve_index():
-    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+    return FileResponse(
+        os.path.join(FRONTEND_DIR, "index.html"),
+        headers={"Cache-Control": "no-store"},
+    )

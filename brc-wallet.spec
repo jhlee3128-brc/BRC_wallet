@@ -1,7 +1,27 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
+import sys
 from PyInstaller.utils.hooks import collect_submodules
 
-hiddenimports = ['uvicorn.logging', 'uvicorn.loops.auto', 'uvicorn.protocols.http.auto', 'uvicorn.protocols.websockets.auto', 'uvicorn.lifespan.on']
+APP_NAME = 'BRC wallet'
+BASE_DIR = os.path.abspath(SPECPATH)
+IS_WIN = sys.platform.startswith('win')
+IS_MAC = sys.platform == 'darwin'
+
+if IS_WIN:
+    ICON_PATH = os.path.join(BASE_DIR, 'icons', 'brc-wallet.ico')
+elif IS_MAC:
+    ICON_PATH = os.path.join(BASE_DIR, 'icons', 'brc-wallet.icns')
+else:
+    ICON_PATH = None
+
+hiddenimports = [
+    'uvicorn.logging',
+    'uvicorn.loops.auto',
+    'uvicorn.protocols.http.auto',
+    'uvicorn.protocols.websockets.auto',
+    'uvicorn.lifespan.on',
+]
 hiddenimports += collect_submodules('bitcoin_qr_tools')
 hiddenimports += collect_submodules('urtypes')
 
@@ -10,7 +30,7 @@ a = Analysis(
     ['app_launcher.py'],
     pathex=[],
     binaries=[],
-    datas=[('frontend', 'frontend')],
+    datas=[('frontend', 'frontend'), ('icons', 'icons')],
     hiddenimports=hiddenimports,
     hookspath=[],
     hooksconfig={},
@@ -27,18 +47,33 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='brc-wallet',
-    icon='icons/brc-wallet.ico',
+    name=APP_NAME,
+    icon=ICON_PATH,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=True,
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
 )
+
+if IS_MAC:
+    app = BUNDLE(
+        exe,
+        name=f'{APP_NAME}.app',
+        icon=ICON_PATH,
+        bundle_identifier='io.brc.wallet',
+        info_plist={
+            'CFBundleName': APP_NAME,
+            'CFBundleDisplayName': APP_NAME,
+            'CFBundleShortVersionString': '1.0.0',
+            'CFBundleVersion': '1.0.0',
+            'NSHighResolutionCapable': True,
+        },
+    )

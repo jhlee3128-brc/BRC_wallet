@@ -216,6 +216,32 @@ async function lockVaultNow() {
   }
 }
 
+async function submitChangeVaultPassword() {
+  const cur = (document.getElementById("pw-chg-current")?.value || "").trim();
+  const nxt = (document.getElementById("pw-chg-new")?.value || "").trim();
+  const conf = (document.getElementById("pw-chg-confirm")?.value || "").trim();
+  if (!cur || nxt.length < 4) {
+    showToast("마스터 비밀번호는 4자 이상이어야 합니다.", true);
+    return;
+  }
+  if (nxt !== conf) {
+    showToast("비밀번호 확인이 일치하지 않습니다.", true);
+    return;
+  }
+  try {
+    await apiCall("/api/auth/change-password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: cur, new_password: nxt }),
+    });
+    document.getElementById("pw-chg-current").value = "";
+    document.getElementById("pw-chg-new").value = "";
+    document.getElementById("pw-chg-confirm").value = "";
+    showToast("[VAULT_REKEYED] 마스터 비밀번호 변경 완료");
+  } catch (e) {
+    showToast(`비밀번호 변경 실패: ${e.message}`, true);
+  }
+}
+
 // -----------------------------
 // Navigation & Header Controls
 // -----------------------------
@@ -451,8 +477,6 @@ async function loadNodeStatus() {
 
     const led = document.getElementById("node-led");
     const statusTxt = document.getElementById("node-status-text");
-    const blkTxt = document.getElementById("sidebar-block-height");
-    const feeTxt = document.getElementById("sidebar-fee-rate");
 
     const coreOk = data.core?.connected;
     const electrsOk = data.electrs?.connected;
@@ -467,9 +491,6 @@ async function loadNodeStatus() {
           ? "Core 연결됨 · Electrs 오프라인"
           : "노드 오프라인";
     }
-
-    if (blkTxt) blkTxt.textContent = coreOk ? `BLK #${Number(data.core.blocks).toLocaleString()}` : "BLK #OFFLINE";
-    if (feeTxt) feeTxt.textContent = `보통: ${data.fees?.medium || "--"} sat/vB`;
 
     // Overview cards
     document.getElementById("ov-core-height").textContent = coreOk
@@ -2305,6 +2326,7 @@ function updateFlowInspector() {
   }
 
   // Backward / Forward trace buttons in inspector
+  const traceAct = document.getElementById("insp-trace-actions");
   const backBtn = document.getElementById("btn-insp-trace-back");
   const fwdBtn = document.getElementById("btn-insp-trace-fwd");
   if (node.can_trace_backward) {
@@ -2318,6 +2340,9 @@ function updateFlowInspector() {
     fwdBtn.onclick = () => traceForwardNode(node);
   } else {
     fwdBtn.classList.add("hidden");
+  }
+  if (traceAct) {
+    traceAct.classList.toggle("hidden", !node.can_trace_backward && !node.can_trace_forward);
   }
 }
 
@@ -2903,7 +2928,10 @@ function switchNewWalletMode(mode) {
 }
 
 function isMultisigScriptType(st) {
-  return st.includes("multisig");
+  if (!st) return false;
+  if (st.includes("multisig")) return true;
+  if (st === "auto" && (state.autoDetectedMultisig || state.newWalletSigners.length > 1)) return true;
+  return false;
 }
 
 function renderNewWalletSigners() {
@@ -2940,15 +2968,15 @@ function renderNewWalletSigners() {
           }
         </div>
       </div>
-      <input type="text" class="cyber-input" style="margin-bottom:8px;"
+      <input type="text" class="cyber-input" style="margin-bottom:8px;" autocomplete="off" spellcheck="false"
         placeholder="xpub... / zpub... / ypub... / Zpub... / Ypub..."
         value="${s.key}"
         oninput="updateSignerField(${idx}, 'key', this.value)" />
       <div class="grid-2">
-        <input type="text" class="cyber-input" placeholder="선택: 마스터 핑거프린트 (예: 73c5da0a)"
+        <input type="text" class="cyber-input" autocomplete="off" spellcheck="false" placeholder="선택: 마스터 핑거프린트 (예: 73c5da0a)"
           value="${s.fingerprint}"
           oninput="updateSignerField(${idx}, 'fingerprint', this.value)" />
-        <input type="text" class="cyber-input" placeholder="선택: 파생 경로 (예: 84h/0h/0h)"
+        <input type="text" class="cyber-input" autocomplete="off" spellcheck="false" placeholder="선택: 파생 경로 (예: 84h/0h/0h)"
           value="${s.derivation_path}"
           oninput="updateSignerField(${idx}, 'derivation_path', this.value)" />
       </div>
@@ -2980,6 +3008,24 @@ window.stopQrScanner = function () {
 };
 
 function applyDecodedQrResult(idx, res) {
+  if (Array.isArray(res.signers) && res.signers.length >= 2) {
+    state.autoDetectedMultisig = true;
+    if (res.detected_script_type) {
+      document.getElementById("nw-script-type").value = res.detected_script_type;
+    }
+    if (res.m_required) {
+      document.getElementById("nw-m-required").value = String(res.m_required);
+    }
+    state.newWalletSigners = res.signers.map((s) => ({
+      key: s.key || "",
+      fingerprint: s.fingerprint || "",
+      derivation_path: s.derivation_path || "",
+    }));
+    renderNewWalletSigners();
+    updateSignerField(0, "key", state.newWalletSigners[0].key);
+    showToast(`[QR_SCANNED] 하드월렛 공개키 인식 완료`);
+    return;
+  }
   if (!res.key) {
     showToast("QR에서 유효한 xpub/ypub/zpub을 찾지 못했습니다.", true);
     return;
@@ -2987,6 +3033,13 @@ function applyDecodedQrResult(idx, res) {
   state.newWalletSigners[idx].key = res.key;
   if (res.fingerprint) state.newWalletSigners[idx].fingerprint = res.fingerprint;
   if (res.derivation_path) state.newWalletSigners[idx].derivation_path = res.derivation_path;
+  if (res.is_multisig) {
+    state.autoDetectedMultisig = true;
+    const sel = document.getElementById("nw-script-type");
+    if (sel && sel.value === "auto" && res.detected_script_type) {
+      sel.value = res.detected_script_type;
+    }
+  }
   renderNewWalletSigners();
   updateSignerField(idx, "key", res.key);
   showToast(`[QR_SCANNED] 하드월렛 공개키 인식 완료`);
@@ -3120,9 +3173,18 @@ window.updateSignerField = async function (idx, field, val) {
       if (res.detected_label) {
         autoBox.classList.remove("hidden");
         autoBox.textContent = `자동 판별됨: ${res.detected_label}`;
+        state.autoDetectedMultisig = Boolean(res.is_multisig);
         if (res.is_multisig) {
-          document.getElementById("nw-multisig-m-box").classList.remove("hidden");
-          document.getElementById("btn-nw-add-signer").classList.remove("hidden");
+          const sel = document.getElementById("nw-script-type");
+          if (sel && sel.value === "auto" && res.detected_script_type) {
+            sel.value = res.detected_script_type;
+          }
+          if (state.newWalletSigners.length < 2) {
+            renderNewWalletSigners();
+          } else {
+            document.getElementById("nw-multisig-m-box").classList.remove("hidden");
+            document.getElementById("btn-nw-add-signer").classList.remove("hidden");
+          }
         }
       } else {
         autoBox.classList.add("hidden");
@@ -3753,7 +3815,17 @@ document.addEventListener("DOMContentLoaded", async () => {
       fnEl.textContent = "선택된 파일 없음";
     }
   });
-  document.getElementById("btn-inspect-psbt").addEventListener("click", inspectAndCombineSignedPsbts);
+  let psbtPasteTimer = null;
+  document.getElementById("psbt-signed-input")?.addEventListener("input", (e) => {
+    clearTimeout(psbtPasteTimer);
+    const val = (e.target.value || "").trim();
+    if (val.length > 20) {
+      psbtPasteTimer = setTimeout(() => {
+        inspectAndCombineSignedPsbts();
+      }, 250);
+    }
+  });
+  document.getElementById("btn-inspect-psbt")?.addEventListener("click", inspectAndCombineSignedPsbts);
 
   // STEP 01 Recipient Address / BIP21 QR Scanner
   let recQrStream = null;
@@ -3945,7 +4017,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       showToast(`PSBT QR 이미지 인식 실패: ${err.message}`, true);
     }
   });
-  document.getElementById("btn-clear-signed-psbt").addEventListener("click", () => {
+  document.getElementById("btn-clear-signed-psbt")?.addEventListener("click", () => {
     state.collectedSignedPsbts = [];
     state.inspectedPsbt = null;
     document.getElementById("psbt-signed-input").value = "";
@@ -3959,9 +4031,25 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // New Wallet Modal listeners
   document.getElementById("btn-open-new-wallet").addEventListener("click", () => {
+    stopQrScanner();
     document.getElementById("modal-manage-wallets").classList.add("hidden");
+    state.autoDetectedMultisig = false;
+    switchNewWalletMode("easy");
+    document.getElementById("nw-name").value = "";
+    document.getElementById("nw-script-type").value = "auto";
+    document.getElementById("nw-m-required").value = "2";
+    document.getElementById("nw-multipath-desc").value = "";
+    document.getElementById("nw-recv-desc").value = "";
+    document.getElementById("nw-change-desc").value = "";
+    document.querySelectorAll("input[name='nw-scan-mode']").forEach((r) => {
+      r.checked = r.value === "now";
+    });
+    document.getElementById("nw-date-picker-box")?.classList.add("hidden");
+    const dateInp = document.getElementById("nw-scan-date");
+    if (dateInp) dateInp.value = "";
     state.newWalletSigners = [{ key: "", fingerprint: "", derivation_path: "" }];
     document.getElementById("nw-prefix-warning").classList.add("hidden");
+    document.getElementById("nw-auto-detected-info")?.classList.add("hidden");
     renderNewWalletSigners();
     document.getElementById("modal-new-wallet").classList.remove("hidden");
   });

@@ -1,3 +1,4 @@
+import hmac
 import json
 import os
 import sqlite3
@@ -161,6 +162,26 @@ def lock_vault():
         _MEM_CONN = None
         _VAULT_KEY = None
         _VAULT_SALT = None
+
+
+def change_vault_password(current_password: str, new_password: str) -> bool:
+    global _VAULT_KEY, _VAULT_SALT
+    cur = (current_password or "").strip()
+    nxt = (new_password or "").strip()
+    if len(nxt) < 4:
+        raise ValueError("마스터 비밀번호는 4자 이상이어야 합니다.")
+
+    with _DB_LOCK:
+        if _MEM_CONN is None or _VAULT_KEY is None or _VAULT_SALT is None:
+            raise RuntimeError("VAULT_LOCKED")
+        if not hmac.compare_digest(_derive_key(cur, _VAULT_SALT), _VAULT_KEY):
+            raise ValueError("현재 비밀번호가 올바르지 않습니다.")
+        new_salt = os.urandom(16)
+        new_key = _derive_key(nxt, new_salt)
+        _VAULT_SALT = new_salt
+        _VAULT_KEY = new_key
+        _flush_encrypted_db()
+        return True
 
 
 @contextmanager
