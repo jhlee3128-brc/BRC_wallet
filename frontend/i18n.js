@@ -42,7 +42,6 @@
     "완료": { ko: "완료", en: "Ready", jp: "完了" },
     "언로드 (클릭 시 로드)": { ko: "언로드", en: "Unloaded", jp: "未ロード" },
     "언로드": { ko: "언로드", en: "Unloaded", jp: "未ロード" },
-    "노드 언로드": { ko: "노드 언로드", en: "Unload Node", jp: "ノード解除" },
     "활성": { ko: "활성", en: "Active", jp: "選択中" },
     "미포함": { ko: "없음", en: "None", jp: "なし" },
     "MFP: 미포함": { ko: "MFP: 없음", en: "MFP: None", jp: "MFP: なし" },
@@ -236,6 +235,7 @@
     "전체 스캔": { ko: "전체 스캔", en: "Full Rescan", jp: "全スキャン" },
     "제네시스부터 스캔": { ko: "제네시스부터 스캔", en: "From Genesis", jp: "ジェネシスからスキャン" },
     "워치온리 지갑 생성 및 등록": { ko: "지갑 등록", en: "Register Vault", jp: "ウォレット登録" },
+    "지갑 등록 중...": { ko: "지갑 등록 중...", en: "Registering...", jp: "登録中..." },
     "UTXO Flow에서 보기 →": { ko: "UTXO Flow 보기 →", en: "Open in UTXO Flow →", jp: "UTXO Flowで表示 →" },
     "+ 지갑 추가": { ko: "+ 지갑 추가", en: "+ Add Vault", jp: "+ ウォレット追加" },
     "인터페이스 테마": { ko: "테마", en: "Theme", jp: "テーマ" },
@@ -567,12 +567,6 @@
       jp: (m) => `'${m[1]}' ウォレット登録完了`
     },
     {
-      re: /^\[UNLOADED\]\s*'(.+)'\s*노드 언로드 완료$/,
-      ko: (m) => `'${m[1]}' 노드 언로드 완료`,
-      en: (m) => `Vault '${m[1]}' unloaded from node`,
-      jp: (m) => `'${m[1]}' ノード解除完了`
-    },
-    {
       re: /^\[DELETED\]\s*'(.+)'\s*지갑 삭제 완료$/,
       ko: (m) => `'${m[1]}' 이 PC에서 삭제 완료`,
       en: (m) => `Vault '${m[1]}' removed from this PC`,
@@ -697,12 +691,6 @@
       ko: (m) => `'${m[1]}' 재스캔 시작 블록 번호 입력 · 0 입력 시 전체 스캔:`,
       en: (m) => `Enter rescan start block height for '${m[1]}' · 0 for genesis:`,
       jp: (m) => `'${m[1]}' の再スキャン開始ブロック高を入力 · 0で全スキャン:`
-    },
-    {
-      re: /^'(.+)'\s*지갑을 노드에서 언로드하시겠습니까\?[\s\S]*$/,
-      ko: (m) => `'${m[1]}' 지갑을 노드에서 언로드하시겠습니까?\n(노드 메모리/블록 추적이 중단되며 다른 PC에서도 언로드됩니다. 다시 선택하면 자동 로드됩니다.)`,
-      en: (m) => `Unload vault '${m[1]}' from the node?\n(Stops node memory/block tracking across all PCs. Selecting it again auto-reloads it.)`,
-      jp: (m) => `'${m[1]}' をノードからアンロードしますか？\n(ノードのメモリ・追跡が停止し他のPCでも未ロードになります。再選択で自動ロードされます。)`
     },
     {
       re: /^정말로\s*'(.+)'\s*지갑을 이 PC에서 삭제하시겠습니까\?[\s\S]*$/,

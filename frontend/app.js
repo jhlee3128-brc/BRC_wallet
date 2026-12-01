@@ -197,8 +197,10 @@ async function submitVaultUnlock() {
     document.getElementById("vault-pw-input").value = "";
     document.getElementById("vault-pw-confirm").value = "";
     document.getElementById("modal-vault-lock")?.classList.add("hidden");
-    await loadNodeStatus();
-    await loadWallets();
+    const unlockCoreOk = await loadNodeStatus();
+    if (unlockCoreOk) {
+      await loadWallets();
+    }
     showToast("[VAULT_UNLOCKED] 볼트 잠금 해제 완료");
   } catch (e) {
     showToast(`잠금 해제 실패: ${e.message}`, true);
@@ -537,8 +539,10 @@ async function saveNodeConfig() {
       body: JSON.stringify(payload),
     });
     closeNodeConfigModal();
-    await loadNodeStatus();
-    await loadWallets();
+    const unlockCoreOk = await loadNodeStatus();
+    if (unlockCoreOk) {
+      await loadWallets();
+    }
     await switchTab(state.activeTab, {
       focusOutpoint: state.flow.focusOutpoint,
       focusTxid: state.flow.focusTxid,
@@ -552,14 +556,55 @@ async function saveNodeConfig() {
 // -----------------------------
 // Node Status & Wallet List
 // -----------------------------
+let nodeStatusReqSeq = 0;
+let isLoadingWallets = false;
+
+function hasWalletSelectorOptions() {
+  const sel = document.getElementById("wallet-select");
+  if (!sel) return false;
+  return Array.from(sel.options).some((opt) => Boolean(opt.value));
+}
+
+function renderWalletSelectors(wallets, selectedName = null) {
+  const sel = document.getElementById("wallet-select");
+  const psbtSel = document.getElementById("psbt-wallet-select");
+  if (!sel) return;
+  sel.innerHTML = "";
+  if (psbtSel) psbtSel.innerHTML = "";
+
+  if (!wallets || wallets.length === 0) {
+    sel.innerHTML = `<option value="">(등록된 지갑 없음 — + 버튼 클릭)</option>`;
+    if (psbtSel) psbtSel.innerHTML = `<option value="">(등록된 지갑 없음 — + 버튼 클릭)</option>`;
+    return;
+  }
+
+  wallets.forEach((w) => {
+    const opt = document.createElement("option");
+    opt.value = w.name;
+    const compactMfp = formatMfpCompactText(w.mfp);
+    opt.textContent = `${w.display_name || w.name} [${compactMfp || "MFP 미포함"}]`;
+    sel.appendChild(opt);
+    if (psbtSel) psbtSel.appendChild(opt.cloneNode(true));
+  });
+
+  if (selectedName && wallets.some((w) => w.name === selectedName)) {
+    sel.value = selectedName;
+    if (psbtSel) psbtSel.value = selectedName;
+  }
+}
+
 async function loadNodeStatus() {
+  const reqSeq = ++nodeStatusReqSeq;
   try {
     const data = await apiCall("/api/node/status");
+    if (reqSeq !== nodeStatusReqSeq) {
+      return Boolean(state.nodeStatus?.core?.connected);
+    }
     state.nodeStatus = data;
     if (data.locked) {
       clearDisconnectedWalletState();
       showVaultLockModal(Boolean(data.initialized));
-      return;
+      return false;
     }
     updateNetworkModeUI(data.network);
     updatePresetFeeButtons();
@@ -567,8 +612,8 @@ async function loadNodeStatus() {
     const led = document.getElementById("node-led");
     const statusTxt = document.getElementById("node-status-text");
 
-    const coreOk = data.core?.connected;
-    const electrsOk = data.electrs?.connected;
+    const coreOk = Boolean(data.core?.connected);
+    const electrsOk = Boolean(data.electrs?.connected);
     led.className = "led-dot " + (coreOk && electrsOk ? "online" : coreOk ? "warn" : "");
     statusTxt.textContent = "Core · Electrs";
     const pill = document.getElementById("node-status-pill");
@@ -601,34 +646,30 @@ async function loadNodeStatus() {
     if (!coreOk) {
       clearDisconnectedWalletState();
     }
+    return coreOk;
   } catch (e) {
+    if (reqSeq !== nodeStatusReqSeq) {
+      return Boolean(state.nodeStatus?.core?.connected);
+    }
     console.warn("Node status check failed:", e);
     clearDisconnectedWalletState();
+    return false;
   }
 }
 
 async function loadWallets(preferredWallet = null) {
+  if (isLoadingWallets) return;
+  isLoadingWallets = true;
   try {
     const data = await apiCall("/api/wallets");
+    // Invalidate any stale in-flight offline node-status checks
+    nodeStatusReqSeq++;
     state.wallets = data.wallets || [];
-    const sel = document.getElementById("wallet-select");
-    const psbtSel = document.getElementById("psbt-wallet-select");
-    sel.innerHTML = "";
-    if (psbtSel) psbtSel.innerHTML = "";
 
     if (state.wallets.length === 0) {
       clearDisconnectedWalletState();
       return;
     }
-
-    state.wallets.forEach((w) => {
-      const opt = document.createElement("option");
-      opt.value = w.name;
-      const compactMfp = formatMfpCompactText(w.mfp);
-      opt.textContent = `${w.display_name || w.name} [${compactMfp || "MFP 미포함"}]`;
-      sel.appendChild(opt);
-      if (psbtSel) psbtSel.appendChild(opt.cloneNode(true));
-    });
 
     const target =
       preferredWallet ||
@@ -636,11 +677,12 @@ async function loadWallets(preferredWallet = null) {
         ? state.activeWallet
         : data.default_wallet || state.wallets[0].name);
 
-    sel.value = target;
-    if (psbtSel) psbtSel.value = target;
+    renderWalletSelectors(state.wallets, target);
     await selectWallet(target);
   } catch (e) {
     showToast(`지갑 목록 로드 실패: ${e.message}`, true);
+  } finally {
+    isLoadingWallets = false;
   }
 }
 
@@ -651,8 +693,13 @@ async function selectWallet(walletName) {
       method: "POST",
       body: JSON.stringify({ name: walletName }),
     });
+    // Invalidate any stale in-flight offline node-status checks
+    nodeStatusReqSeq++;
     state.activeWallet = walletName;
     state.activeWalletMeta = res.wallet;
+    if (!hasWalletSelectorOptions() && state.wallets.length > 0) {
+      renderWalletSelectors(state.wallets, walletName);
+    }
     const sel = document.getElementById("wallet-select");
     const psbtSel = document.getElementById("psbt-wallet-select");
     if (sel && sel.value !== walletName) sel.value = walletName;
@@ -705,6 +752,12 @@ async function loadOverview() {
     if (tbody) {
       tbody.innerHTML = "";
       const portfolio = data.portfolio || [];
+      if (portfolio.length > 0 && !hasWalletSelectorOptions()) {
+        if (state.wallets.length === 0) {
+          state.wallets = portfolio;
+        }
+        renderWalletSelectors(state.wallets, state.activeWallet);
+      }
       if (portfolio.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:18px;">등록된 지갑이 없습니다.</td></tr>`;
       } else {
@@ -3290,6 +3343,9 @@ window.updateSignerField = async function (idx, field, val) {
 };
 
 async function submitCreateNewWallet() {
+  const btn = document.getElementById("btn-submit-new-wallet");
+  if (btn && btn.disabled) return;
+
   const name = document.getElementById("nw-name").value.trim();
   const st = document.getElementById("nw-script-type").value;
   const mReq = parseInt(document.getElementById("nw-m-required").value || "1", 10);
@@ -3308,6 +3364,13 @@ async function submitCreateNewWallet() {
       return;
     }
     scanTs = Math.floor(new Date(dateVal).getTime() / 1000);
+  }
+
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add("is-loading");
+    btn.innerHTML = `<span class="btn-spinner" aria-hidden="true"></span><span>${escHtml(window.t ? window.t("지갑 등록 중...") : "지갑 등록 중...")}</span>`;
   }
 
   try {
@@ -3334,8 +3397,15 @@ async function submitCreateNewWallet() {
       showToast(`[VAULT_CREATED] 워치온리 지갑 '${name}' 등록 완료`);
     }
     await loadWallets(res.wallet?.name || name);
+    renderManageWalletsList();
   } catch (e) {
     showToast(`지갑 생성 실패: ${e.message}`, true);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.classList.remove("is-loading");
+      btn.innerHTML = origHtml || "워치온리 지갑 생성 및 등록";
+    }
   }
 }
 
@@ -3410,7 +3480,6 @@ function renderManageWalletsList() {
         <button class="cyber-btn sm ${isQrActive ? "primary" : ""}" onclick="showWalletDescriptorQr('${w.name}', '${disp.replace(/'/g, "\\'")}')">QR</button>
         <button class="cyber-btn sm" onclick="exportWalletDescriptor('${w.name}', '${disp.replace(/'/g, "\\'")}')">백업</button>
         <button class="cyber-btn sm" onclick="renameWalletFromManager('${w.name}', '${disp.replace(/'/g, "\\'")}')">이름</button>
-        ${w.loaded ? `<button class="cyber-btn sm" onclick="unloadWalletFromNode('${w.name}', '${disp.replace(/'/g, "\\'")}')">노드 언로드</button>` : ""}
         <button class="cyber-btn sm crimson" onclick="deleteRegisteredWallet('${w.name}', '${disp.replace(/'/g, "\\'")}')">삭제</button>
       </div>
     `;
@@ -3563,33 +3632,6 @@ window.renameWalletFromManager = async function (walletName, currentDisplay) {
   }
 };
 
-window.unloadWalletFromNode = async function (walletName, displayName) {
-  if (!confirm(`'${displayName}' 지갑을 노드에서 언로드하시겠습니까?\n(노드 메모리/블록 추적이 중단되며 다른 PC에서도 언로드됩니다. 다시 선택하면 자동 로드됩니다.)`)) {
-    return;
-  }
-  try {
-    await apiCall(`/api/wallets/${encodeURIComponent(walletName)}/unload`, { method: "POST" });
-    const data = await apiCall("/api/wallets");
-    state.wallets = data.wallets || [];
-    if (state.activeWallet === walletName) {
-      const otherLoaded = state.wallets.find((w) => w.name !== walletName && w.loaded);
-      if (otherLoaded) {
-        await loadWallets(otherLoaded.name);
-      } else {
-        state.activeWallet = "";
-        state.activeWalletMeta = null;
-        clearDisconnectedWalletState();
-      }
-    } else if (state.activeWallet) {
-      await loadWallets(state.activeWallet);
-    }
-    renderManageWalletsList();
-    showToast(`[UNLOADED] '${displayName}' 노드 언로드 완료`);
-  } catch (e) {
-    showToast(`노드 언로드 실패: ${e.message}`, true);
-  }
-};
-
 window.deleteRegisteredWallet = async function (walletName, displayName) {
   if (!confirm(`정말로 '${displayName}' 지갑을 이 PC에서 삭제하시겠습니까?\n(이 PC의 로컬 메타데이터만 삭제되며 노드 지갑과 다른 PC에는 영향이 없습니다)`)) {
     return;
@@ -3731,11 +3773,15 @@ document.addEventListener("DOMContentLoaded", async () => {
 
   // Manual sync refresh
   document.getElementById("btn-refresh-all").addEventListener("click", async () => {
-    await loadNodeStatus();
-    await switchTab(state.activeTab, {
-      focusOutpoint: state.flow.focusOutpoint,
-      focusTxid: state.flow.focusTxid,
-    });
+    const coreOk = await loadNodeStatus();
+    if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
+      await loadWallets();
+    } else if (coreOk) {
+      await switchTab(state.activeTab, {
+        focusOutpoint: state.flow.focusOutpoint,
+        focusTxid: state.flow.focusTxid,
+      });
+    }
     showToast("[SYNC_OK] 풀노드 및 Electrs 데이터 동기화 완료");
   });
 
@@ -4258,16 +4304,18 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
 
   // Initial Boot
-  await loadNodeStatus();
-  if (!state.vaultLocked) {
+  const bootCoreOk = await loadNodeStatus();
+  if (!state.vaultLocked && bootCoreOk) {
     await loadWallets();
   }
 
-  // Periodic background status & scan progress check
+  // Periodic background status, reconnect recovery & scan progress check
   setInterval(async () => {
     if (state.vaultLocked) return;
-    await loadNodeStatus();
-    if (state.activeWallet) {
+    const coreOk = await loadNodeStatus();
+    if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
+      await loadWallets();
+    } else if (coreOk && state.activeWallet) {
       try {
         const st = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/status`);
         updateScanBanner(st.scanning);

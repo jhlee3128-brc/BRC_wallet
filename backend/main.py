@@ -680,33 +680,9 @@ def api_reorder_wallets(req: ReorderWalletsRequest):
 
 
 @app.delete("/api/wallets/{wallet}")
-def api_delete_wallet(wallet: str, unload_node: bool = False):
-    if unload_node:
-        try:
-            loaded = rpc_client.call("listwallets") or []
-            if wallet in loaded:
-                try:
-                    rpc_client.call("unloadwallet", [wallet, False])
-                except Exception:
-                    rpc_client.call("unloadwallet", [wallet])
-        except Exception:
-            pass
+def api_delete_wallet(wallet: str):
     mark_wallet_deleted(wallet)
-    return {"ok": True, "deleted": wallet, "unloaded_node": unload_node}
-
-
-@app.post("/api/wallets/{wallet}/unload")
-def api_unload_wallet_from_node(wallet: str):
-    try:
-        loaded = rpc_client.call("listwallets") or []
-        if wallet in loaded:
-            try:
-                rpc_client.call("unloadwallet", [wallet, False])
-            except Exception:
-                rpc_client.call("unloadwallet", [wallet])
-    except BitcoinRPCError as e:
-        raise HTTPException(status_code=502, detail=f"노드 언로드 실패: {e}")
-    return {"ok": True, "unloaded": wallet}
+    return {"ok": True, "deleted": wallet}
 
 
 @app.get("/api/wallets/{wallet}/export-descriptor")

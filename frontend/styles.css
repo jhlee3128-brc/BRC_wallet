@@ -737,6 +737,28 @@ html, body {
   pointer-events: none;
 }
 
+.cyber-btn.is-loading:disabled {
+  opacity: 0.82;
+  cursor: wait;
+}
+
+.btn-spinner {
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: brc-btn-spin 0.7s linear infinite;
+}
+
+@keyframes brc-btn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* Desktop Action Bars & Form Footers */
 .action-bar {
   display: flex;
