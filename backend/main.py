@@ -428,7 +428,7 @@ class ChangePasswordRequest(BaseModel):
 
 
 class NetworkModeRequest(BaseModel):
-    mode: str = "auto"
+    mode: str = "local"
 
 
 @app.get("/api/auth/status")
@@ -507,8 +507,8 @@ def api_get_network_mode():
 @app.post("/api/node/network")
 def api_set_network_mode(req: NetworkModeRequest):
     mode = (req.mode or "").strip().lower()
-    if mode not in ("auto", "local", "vpn"):
-        raise HTTPException(status_code=400, detail="지원하지 않는 네트워크 모드입니다. (auto, local, vpn)")
+    if mode not in ("local", "vpn"):
+        raise HTTPException(status_code=400, detail="지원하지 않는 네트워크 모드입니다. (local, vpn)")
     return apply_network_mode(mode=mode, persist=True)
 
 
@@ -522,7 +522,7 @@ def api_node_status():
             "electrs": {"connected": False, "height": 0},
             "fees": {"fast": 12.0, "medium": 6.0, "slow": 2.0, "fallback": True},
             "specs": WALLET_SPECS,
-            "network": {"mode": "auto", "active": "local", "host": "", "needs_setup": False},
+            "network": {"mode": "local", "active": "local", "host": "", "needs_setup": False},
         }
     net_info = apply_network_mode()
     core_status = {

@@ -485,8 +485,7 @@ function updateScanBanner(scanning) {
 
 function updateNetworkModeUI(net) {
   if (!net) return;
-  const activeMode = net.mode || "auto";
-  const activeTarget = (net.active || "").toUpperCase();
+  const activeMode = net.mode === "vpn" ? "vpn" : "local";
   const host = net.host || "";
   document.querySelectorAll("#network-mode-switch .net-mode-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === activeMode);
@@ -3748,7 +3747,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Network mode switch (Auto / Local / VPN)
+  // Network mode switch (Local / VPN)
   document.querySelectorAll("#network-mode-switch .net-mode-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mode = btn.dataset.mode;
@@ -3758,12 +3757,14 @@ document.addEventListener("DOMContentLoaded", async () => {
           body: JSON.stringify({ mode }),
         });
         updateNetworkModeUI(net);
-        await loadNodeStatus();
-        await loadWallets();
-        await switchTab(state.activeTab, {
-          focusOutpoint: state.flow.focusOutpoint,
-          focusTxid: state.flow.focusTxid,
-        });
+        const coreOk = await loadNodeStatus();
+        if (coreOk) {
+          await loadWallets();
+          await switchTab(state.activeTab, {
+            focusOutpoint: state.flow.focusOutpoint,
+            focusTxid: state.flow.focusTxid,
+          });
+        }
         showToast(`[NET] ${mode.toUpperCase()} 모드 전환 (${net.active.toUpperCase()}: ${net.host})`);
       } catch (e) {
         showToast(`네트워크 전환 실패: ${e.message}`, true);

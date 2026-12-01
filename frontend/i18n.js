@@ -301,7 +301,6 @@
     "변경 시에만 입력": { ko: "변경 시에만 입력", en: "Leave blank to keep current", jp: "変更時のみ入力" },
     "저장 및 노드 연결": { ko: "저장 및 연결", en: "Save & Connect", jp: "保存して接続" },
     "[NODE_CONFIG] 노드 연결 설정 저장 완료": { ko: "노드 연결 설정 저장 완료", en: "Node connection settings saved", jp: "ノード接続設定を保存しました" },
-    "받는 주소": { ko: "받는 주소", en: "Recipient", jp: "送金先" },
     "입금 주소": { ko: "입금 주소", en: "Receive Address", jp: "受取アドレス" },
     "클립보드": { ko: "클립보드", en: "Clipboard", jp: "クリップボード" },
     "라이트닝 주소": { ko: "라이트닝 주소", en: "Lightning Address", jp: "ライトニングアドレス" },

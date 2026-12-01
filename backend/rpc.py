@@ -439,44 +439,17 @@ rpc_client = BitcoinRPC()
 electrs_client = ElectrsClient()
 
 
-def _is_host_reachable(host: str, port: int, timeout: float = 0.8) -> bool:
-    if not host:
-        return False
-    import threading
-    ok = False
-
-    def _probe():
-        nonlocal ok
-        try:
-            with socket.create_connection((host, port), timeout=timeout):
-                ok = True
-        except OSError:
-            pass
-
-    t = threading.Thread(target=_probe, daemon=True)
-    t.start()
-    t.join(timeout)
-    return ok
-
-
 def resolve_network_host(mode: Optional[str] = None) -> Tuple[str, str, str]:
-    chosen = (mode or get_app_setting("network_mode", "auto") or "auto").strip().lower()
-    if chosen not in ("auto", "local", "vpn"):
-        chosen = "auto"
+    chosen = (mode or get_app_setting("network_mode", "local") or "local").strip().lower()
+    if chosen not in ("local", "vpn"):
+        chosen = "local"
 
     local_host = NODE_HOST_LOCAL or NODE_HOST
     vpn_host = NODE_HOST_VPN or NODE_HOST
 
-    if chosen == "local":
-        return "local", "local", local_host
     if chosen == "vpn":
         return "vpn", "vpn", vpn_host
-
-    if _is_host_reachable(local_host, RPC_PORT, timeout=0.8):
-        return "auto", "local", local_host
-    if vpn_host:
-        return "auto", "vpn", vpn_host
-    return "auto", "local", local_host
+    return "local", "local", local_host
 
 
 def apply_network_mode(mode: Optional[str] = None, persist: bool = False) -> Dict[str, Any]:
