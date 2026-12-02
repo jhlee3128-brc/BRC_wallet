@@ -92,7 +92,8 @@ function escHtml(val) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 window.clearInputField = function (id) {
@@ -103,9 +104,12 @@ window.clearInputField = function (id) {
   el.focus();
 };
 
+const _ALLOWED_TAG_CLASSES = new Set(["Unknown", "Non-KYC", "KYC", "P2P", "Mining", "Mixed"]);
+
 function tagBadgeHtml(tag, isMixed = false) {
-  const finalTag = isMixed || tag === "Mixed" ? "Mixed" : (tag || "Unknown");
-  return `<span class="cyber-badge tag-${finalTag}">${finalTag}</span>`;
+  const rawTag = isMixed || tag === "Mixed" ? "Mixed" : (tag || "Unknown");
+  const cls = _ALLOWED_TAG_CLASSES.has(rawTag) ? rawTag : "Unknown";
+  return `<span class="cyber-badge tag-${cls}">${escHtml(rawTag)}</span>`;
 }
 
 function showToast(msg, isError = false) {
@@ -139,10 +143,38 @@ async function copyText(text, label = "클립보드") {
   }
 }
 
+let networkEpoch = 0;
+let lastServerNetworkEpoch = 0;
+let isSwitchingNetwork = false;
+let pendingNetworkMode = null;
+let networkAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+let statusAbortController = null;
+let isPollingStatus = false;
+
+function abortNetworkRequests() {
+  networkEpoch += 1;
+  if (statusAbortController) {
+    try { statusAbortController.abort(); } catch (_) {}
+    statusAbortController = null;
+  }
+  if (networkAbortController) {
+    try { networkAbortController.abort(); } catch (_) {}
+  }
+  networkAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
+}
+
 async function apiCall(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const signal =
+    options.signal !== undefined
+      ? options.signal
+      : method === "GET" && path !== "/api/node/status"
+      ? networkAbortController?.signal
+      : undefined;
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
+    signal,
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
   });
   const data = await res.json().catch(() => ({}));
   if (res.status === 423) {
@@ -400,6 +432,7 @@ function updateTopbarSummary() {
 }
 
 function clearDisconnectedWalletState() {
+  state.wallets = [];
   state.activeWallet = null;
   state.activeWalletMeta = null;
   state.overview = null;
@@ -533,21 +566,24 @@ async function saveNodeConfig() {
     rpc_pass: document.getElementById("nc-rpc-pass").value.trim() || null,
   };
   try {
-    await apiCall("/api/node/config", {
+    abortNetworkRequests();
+    const myEpoch = networkEpoch;
+    const saved = await apiCall("/api/node/config", {
       method: "POST",
       body: JSON.stringify(payload),
     });
-    closeNodeConfigModal();
-    const unlockCoreOk = await loadNodeStatus();
-    if (unlockCoreOk) {
-      await loadWallets();
+    if (saved?.network?.epoch) {
+      lastServerNetworkEpoch = Math.max(lastServerNetworkEpoch, Number(saved.network.epoch));
+      updateNetworkModeUI(saved.network);
     }
-    await switchTab(state.activeTab, {
-      focusOutpoint: state.flow.focusOutpoint,
-      focusTxid: state.flow.focusTxid,
-    });
+    closeNodeConfigModal();
+    const unlockCoreOk = await loadNodeStatus({ expectedEpoch: myEpoch });
+    if (unlockCoreOk && myEpoch === networkEpoch) {
+      await loadWallets(null, { expectedEpoch: myEpoch });
+    }
     showToast("[NODE_CONFIG] 노드 연결 설정 저장 완료");
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`노드 설정 저장 실패: ${e.message}`, true);
   }
 }
@@ -556,7 +592,7 @@ async function saveNodeConfig() {
 // Node Status & Wallet List
 // -----------------------------
 let nodeStatusReqSeq = 0;
-let isLoadingWallets = false;
+let walletsReqSeq = 0;
 
 function hasWalletSelectorOptions() {
   const sel = document.getElementById("wallet-select");
@@ -592,12 +628,47 @@ function renderWalletSelectors(wallets, selectedName = null) {
   }
 }
 
-async function loadNodeStatus() {
+function _markNodeOfflineUI() {
+  const led = document.getElementById("node-led");
+  if (led) led.className = "led-dot";
+  const pill = document.getElementById("node-status-pill");
+  if (pill) pill.title = "노드 오프라인";
+  const cEl = document.getElementById("ov-core-height");
+  const eEl = document.getElementById("ov-electrs-height");
+  const sEl = document.getElementById("ov-sync-progress");
+  if (cEl) {
+    cEl.textContent = "연결 실패";
+    cEl.style.color = "var(--neon-crimson)";
+  }
+  if (eEl) {
+    eEl.textContent = "연결 실패";
+    eEl.style.color = "var(--neon-crimson)";
+  }
+  if (sEl) sEl.textContent = "-";
+}
+
+async function loadNodeStatus(opts = {}) {
+  const expectedEpoch = opts.expectedEpoch !== undefined ? opts.expectedEpoch : networkEpoch;
+  if (statusAbortController) {
+    try { statusAbortController.abort(); } catch (_) {}
+  }
+  statusAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
   const reqSeq = ++nodeStatusReqSeq;
   try {
-    const data = await apiCall("/api/node/status");
-    if (reqSeq !== nodeStatusReqSeq) {
-      return Boolean(state.nodeStatus?.core?.connected);
+    const data = await apiCall("/api/node/status", {
+      signal: statusAbortController?.signal,
+    });
+    const respEpoch = Number(data?.network?.epoch || 0);
+    if (
+      reqSeq !== nodeStatusReqSeq ||
+      expectedEpoch !== networkEpoch ||
+      data?.network?.stale ||
+      (respEpoch > 0 && respEpoch < lastServerNetworkEpoch)
+    ) {
+      return false;
+    }
+    if (respEpoch > 0) {
+      lastServerNetworkEpoch = Math.max(lastServerNetworkEpoch, respEpoch);
     }
     state.nodeStatus = data;
     if (data.locked) {
@@ -647,22 +718,26 @@ async function loadNodeStatus() {
     }
     return coreOk;
   } catch (e) {
-    if (reqSeq !== nodeStatusReqSeq) {
-      return Boolean(state.nodeStatus?.core?.connected);
+    if (e?.name === "AbortError" || reqSeq !== nodeStatusReqSeq || expectedEpoch !== networkEpoch) {
+      return false;
     }
     console.warn("Node status check failed:", e);
+    _markNodeOfflineUI();
     clearDisconnectedWalletState();
     return false;
   }
 }
 
-async function loadWallets(preferredWallet = null) {
-  if (isLoadingWallets) return;
-  isLoadingWallets = true;
+async function loadWallets(preferredWallet = null, opts = {}) {
+  const expectedEpoch = opts.expectedEpoch !== undefined ? opts.expectedEpoch : networkEpoch;
+  const reqSeq = ++walletsReqSeq;
   try {
-    const data = await apiCall("/api/wallets");
-    // Invalidate any stale in-flight offline node-status checks
-    nodeStatusReqSeq++;
+    const data = await apiCall("/api/wallets", {
+      signal: networkAbortController?.signal,
+    });
+    if (reqSeq !== walletsReqSeq || expectedEpoch !== networkEpoch) {
+      return;
+    }
     state.wallets = data.wallets || [];
 
     if (state.wallets.length === 0) {
@@ -677,25 +752,30 @@ async function loadWallets(preferredWallet = null) {
         : data.default_wallet || state.wallets[0].name);
 
     renderWalletSelectors(state.wallets, target);
-    await selectWallet(target);
+    await selectWallet(target, { expectedEpoch });
   } catch (e) {
+    if (e?.name === "AbortError" || reqSeq !== walletsReqSeq || expectedEpoch !== networkEpoch) {
+      return;
+    }
     showToast(`지갑 목록 로드 실패: ${e.message}`, true);
-  } finally {
-    isLoadingWallets = false;
   }
 }
 
-async function selectWallet(walletName) {
+async function selectWallet(walletName, opts = {}) {
   if (!walletName) return;
+  const expectedEpoch = opts.expectedEpoch !== undefined ? opts.expectedEpoch : networkEpoch;
   try {
     const res = await apiCall("/api/wallets/select", {
       method: "POST",
       body: JSON.stringify({ name: walletName }),
+      signal: networkAbortController?.signal,
     });
-    // Invalidate any stale in-flight offline node-status checks
-    nodeStatusReqSeq++;
+    if (expectedEpoch !== networkEpoch) {
+      return;
+    }
     state.activeWallet = walletName;
     state.activeWalletMeta = res.wallet;
+    state.flow.selectedNodeId = null;
     if (!hasWalletSelectorOptions() && state.wallets.length > 0) {
       renderWalletSelectors(state.wallets, walletName);
     }
@@ -708,6 +788,9 @@ async function selectWallet(walletName) {
     updateTopbarSummary();
     await switchTab(state.activeTab);
   } catch (e) {
+    if (e?.name === "AbortError" || expectedEpoch !== networkEpoch) {
+      return;
+    }
     showToast(`지갑 전환 실패: ${e.message}`, true);
   }
 }
@@ -787,7 +870,7 @@ async function loadOverview() {
             <td class="mono" style="font-weight:700;">
               ${escHtml(pw.display_name || pw.name)}
             </td>
-            <td><span class="cyber-badge badge-orange">${pw.label_badge}</span></td>
+            <td><span class="cyber-badge badge-orange">${escHtml(pw.label_badge)}</span></td>
             <td class="mono">${renderMfpBadgeHtml(pw.mfp, false)}</td>
             <td class="mono" style="font-weight:700;color:var(--neon-green);">${fmtDualAmount(pw.trusted_sats)}</td>
             <td class="mono" style="min-width:130px;">
@@ -806,6 +889,7 @@ async function loadOverview() {
       }
     }
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`대시보드 조회 실패: ${e.message}`, true);
   }
 }
@@ -820,6 +904,7 @@ async function loadTransactions() {
     state.transactions = data.transactions || [];
     renderTransactionsTable();
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`거래 내역 로드 실패: ${e.message}`, true);
   }
 }
@@ -848,10 +933,20 @@ window.exportTransactionsCsv = function () {
     return;
   }
   const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
-  const header = ["일시", "블록", "구분", "TXID", "출처태그", "금액(BTC)", "수수료(sats)", "메모"];
+  const trCsv = (s) => (window.t ? window.t(s) : s);
+  const header = [
+    trCsv("일시"),
+    trCsv("블록"),
+    trCsv("구분"),
+    "TXID",
+    trCsv("출처 태그"),
+    `${trCsv("금액")} (BTC)`,
+    `${trCsv("수수료")} (sats)`,
+    trCsv("메모"),
+  ];
   const lines = [header.map(esc).join(",")];
   rows.forEach((tx) => {
-    const dirLabel = tx.direction === "self" ? "내부" : tx.direction === "receive" ? "입금" : "출금";
+    const dirLabel = trCsv(tx.direction === "self" ? "내부" : tx.direction === "receive" ? "입금" : "출금");
     const btcSigned =
       tx.direction === "receive"
         ? (tx.abs_sats / 100_000_000).toFixed(8)
@@ -919,7 +1014,7 @@ function renderTransactionsTable() {
 
     const si = tx.self_info;
     const dirBadge = isSelf
-      ? `<span class="cyber-badge badge-cyan">${si ? si.subtype : "내부"}</span>`
+      ? `<span class="cyber-badge badge-cyan">${escHtml(si ? si.subtype : "내부")}</span>`
       : isRec
       ? '<span class="cyber-badge badge-green">입금</span>'
       : '<span class="cyber-badge badge-crimson">출금</span>';
@@ -956,6 +1051,8 @@ function renderTransactionsTable() {
       amtHtml = `<div style="color:var(--neon-crimson);font-weight:700;">-${fmtBtc(totalSpent / 100_000_000)}</div>${detailLine}`;
     }
 
+    const safeTxid = escHtml(tx.txid);
+    const safeTag = escHtml(tx.source_tag || "Unknown");
     tr.innerHTML = `
       <td class="mono">
         <div>${fmtTime(tx.timestamp)}</div>
@@ -963,26 +1060,26 @@ function renderTransactionsTable() {
       </td>
       <td>${dirBadge}</td>
       <td class="mono">
-        <a href="javascript:void(0)" style="color:var(--neon-cyan);text-decoration:none;font-weight:700;" onclick="openTxDetailModal('${tx.txid}')">${shortHex(tx.txid, 12, 8)}</a>
-        <button class="cyber-btn sm" style="margin-left:6px;padding:2px 6px;" onclick="copyText('${tx.txid}', 'TXID')">복사</button>
+        <a href="javascript:void(0)" style="color:var(--neon-cyan);text-decoration:none;font-weight:700;" onclick="openTxDetailModal('${safeTxid}')">${escHtml(shortHex(tx.txid, 12, 8))}</a>
+        <button class="cyber-btn sm" style="margin-left:6px;padding:2px 6px;" onclick="copyText('${safeTxid}', 'TXID')">복사</button>
       </td>
       <td>
-        <span class="inline-edit-trigger" onclick="openInlineTxTag(this, '${tx.txid}', '${tx.source_tag || "Unknown"}')" title="클릭하여 태그 수정">
+        <span class="inline-edit-trigger" onclick="openInlineTxTag(this, '${safeTxid}', '${safeTag}')" title="클릭하여 태그 수정">
           ${tagBadgeHtml(tx.source_tag, tx.is_mixed)}
         </span>
       </td>
       <td class="mono">${amtHtml}</td>
       <td>
-        <span class="inline-edit-trigger ${!tx.memo ? "muted" : ""}" onclick="openInlineTxMemo(this, '${tx.txid}')" data-memo="${(tx.memo || "").replace(/"/g, "&quot;")}" title="클릭하여 메모 편집">
-          ${tx.memo ? tx.memo.replace(/</g, "&lt;") : "메모 추가"}
+        <span class="inline-edit-trigger ${!tx.memo ? "muted" : ""}" onclick="openInlineTxMemo(this, '${safeTxid}')" data-memo="${escHtml(tx.memo || "")}" title="클릭하여 메모 편집">
+          ${tx.memo ? escHtml(tx.memo) : "메모 추가"}
         </span>
       </td>
       <td>
-        <button class="cyber-btn sm" onclick="openTxDetailModal('${tx.txid}')">상세</button>
-        <button class="cyber-btn sm orange" onclick="switchTab('flow', {focusTxid: '${tx.txid}'})">Flow</button>
+        <button class="cyber-btn sm" onclick="openTxDetailModal('${safeTxid}')">상세</button>
+        <button class="cyber-btn sm orange" onclick="switchTab('flow', {focusTxid: '${safeTxid}'})">Flow</button>
         ${
           (!tx.confirmations || tx.confirmations === 0) && (tx.direction === "send" || tx.direction === "self")
-            ? `<button class="cyber-btn sm crimson" onclick="openRbfModal('${tx.txid}')">RBF</button>`
+            ? `<button class="cyber-btn sm crimson" onclick="openRbfModal('${safeTxid}')">RBF</button>`
             : ""
         }
       </td>
@@ -1074,7 +1171,7 @@ async function openTxDetailModal(txid) {
   const modal = document.getElementById("modal-tx-detail");
   const body = document.getElementById("tx-detail-body");
   modal.classList.remove("hidden");
-  body.innerHTML = `<div class="mono" style="padding:20px;color:var(--neon-cyan);">트랜잭션 상세 데이터를 디코딩하는 중... (${txid})</div>`;
+  body.innerHTML = `<div class="mono" style="padding:20px;color:var(--neon-cyan);">트랜잭션 상세 데이터를 디코딩하는 중... (${escHtml(txid)})</div>`;
 
   document.getElementById("btn-txmodal-open-flow").onclick = () => {
     modal.classList.add("hidden");
@@ -1082,13 +1179,13 @@ async function openTxDetailModal(txid) {
   };
 
   try {
-    const d = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/transactions/${txid}`);
+    const d = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/transactions/${encodeURIComponent(txid)}`);
     body.innerHTML = `
       <div style="background:var(--bg-input);padding:12px;border:1px solid var(--border-mid);margin-bottom:14px;">
         <div class="hud-micro-label">TRANSACTION_ID</div>
         <div class="mono" style="font-size:13px;font-weight:700;color:var(--neon-cyan);word-break:break-all;">
-          ${d.txid}
-          <button class="cyber-btn sm" style="margin-left:8px;" onclick="copyText('${d.txid}', 'TXID')">복사</button>
+          ${escHtml(d.txid)}
+          <button class="cyber-btn sm" style="margin-left:8px;" onclick="copyText('${escHtml(d.txid)}', 'TXID')">복사</button>
         </div>
       </div>
       <div class="grid-3" style="margin-bottom:14px;">
@@ -1114,10 +1211,10 @@ async function openTxDetailModal(txid) {
                 (vin) => `
               <div style="background:var(--bg-input);padding:9px;border:1px solid var(--border-dim);">
                 <div style="display:flex;justify-content:space-between;align-items:center;">
-                  <span class="mono" style="font-size:11px;color:var(--text-muted);">${shortHex(vin.outpoint || vin.txid, 12, 6)}</span>
+                  <span class="mono" style="font-size:11px;color:var(--text-muted);">${escHtml(shortHex(vin.outpoint || vin.txid, 12, 6))}</span>
                   ${tagBadgeHtml(vin.source_tag, vin.is_mixed)}
                 </div>
-                <div class="mono" style="font-size:11.5px;margin-top:4px;word-break:break-all;">${vin.address || "External / Unknown"}</div>
+                <div class="mono" style="font-size:11.5px;margin-top:4px;word-break:break-all;">${escHtml(vin.address || "External / Unknown")}</div>
                 <div class="mono" style="font-size:12px;font-weight:700;color:var(--neon-orange);margin-top:4px;">${fmtDualAmount(vin.sats)}</div>
               </div>
             `
@@ -1164,7 +1261,11 @@ async function openTxDetailModal(txid) {
       </div>
     `;
   } catch (e) {
-    body.innerHTML = `<div class="hazard-banner">트랜잭션 조회 실패: ${e.message}</div>`;
+    if (e?.name === "AbortError") {
+      modal.classList.add("hidden");
+      return;
+    }
+    body.innerHTML = `<div class="hazard-banner">트랜잭션 조회 실패: ${escHtml(e.message)}</div>`;
   }
 }
 
@@ -1189,6 +1290,7 @@ async function loadReceiveTab() {
       );
     }
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`입금 주소 목록 조회 실패: ${e.message}`, true);
   }
 }
@@ -1266,7 +1368,6 @@ function renderAddressesTable() {
   }
   state.addresses.forEach((item) => {
     const tr = document.createElement("tr");
-    const idxNum = item.derivation_index !== null && item.derivation_index !== undefined ? item.derivation_index : "null";
     const idxLabel = item.derivation_index !== null && item.derivation_index !== undefined ? `#${item.derivation_index}` : "";
     const isUsed = item.tx_count > 0;
     if (isUsed) tr.style.opacity = "0.75";
@@ -1280,11 +1381,10 @@ function renderAddressesTable() {
         </span>
       </td>
       <td class="mono">
-        <a href="javascript:void(0)" style="color:var(--neon-cyan);text-decoration:none;"
-          onclick="selectReceiveAddressForQr('${item.address}', '${item.source_tag}', '${(item.memo || "").replace(/'/g, "\\'")}', ${idxNum}, '${(item.hdkeypath || "").replace(/'/g, "\\'")}')">
-          ${item.address}
+        <a href="javascript:void(0)" class="addr-qr-link" style="color:var(--neon-cyan);text-decoration:none;">
+          ${escHtml(item.address)}
         </a>
-        <button class="cyber-btn sm" style="margin-left:6px;padding:2px 6px;" onclick="copyText('${item.address}', '주소')">복사</button>
+        <button class="cyber-btn sm addr-copy-btn" style="margin-left:6px;padding:2px 6px;">복사</button>
       </td>
       <td>${tagBadgeHtml(item.source_tag)}</td>
       <td>${escHtml(item.memo) || "-"}</td>
@@ -1293,6 +1393,22 @@ function renderAddressesTable() {
       </td>
       <td class="mono">${item.tx_count}건</td>
     `;
+    const link = tr.querySelector(".addr-qr-link");
+    if (link) {
+      link.addEventListener("click", () => {
+        selectReceiveAddressForQr(
+          item.address,
+          item.source_tag,
+          item.memo || "",
+          item.derivation_index ?? null,
+          item.hdkeypath || ""
+        );
+      });
+    }
+    const copyBtn = tr.querySelector(".addr-copy-btn");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", () => copyText(item.address, "주소"));
+    }
     tbody.appendChild(tr);
   });
 }
@@ -1307,6 +1423,7 @@ async function loadUtxos() {
     state.utxos = data.utxos || [];
     renderUtxosTable();
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`UTXO 목록 조회 실패: ${e.message}`, true);
   }
 }
@@ -1381,10 +1498,13 @@ function renderUtxosTable() {
     const disabled = u.frozen ? "disabled" : "";
     const blkText = u.block_height ? `#${Number(u.block_height).toLocaleString()}` : "Mempool";
 
+    const safeOp = escHtml(u.outpoint);
+    const safeTxid = escHtml(u.txid);
+    const safeTag = escHtml(u.source_tag || "Unknown");
     tr.innerHTML = `
       <td>
         <input type="checkbox" ${checked} ${disabled}
-          onchange="toggleSelectUtxo('${u.outpoint}', this.checked)" />
+          onchange="toggleSelectUtxo('${safeOp}', this.checked)" />
       </td>
       <td>
         ${
@@ -1400,25 +1520,25 @@ function renderUtxosTable() {
         <div style="font-size:11px;color:var(--neon-cyan);">${blkText}</div>
       </td>
       <td class="mono">
-        <a href="javascript:void(0)" style="color:var(--neon-cyan);text-decoration:none;" title="${u.outpoint}" onclick="openTxDetailModal('${u.txid}')">${shortHex(u.txid, 10, 6)}:${u.vout}</a>
+        <a href="javascript:void(0)" style="color:var(--neon-cyan);text-decoration:none;" title="${safeOp}" onclick="openTxDetailModal('${safeTxid}')">${escHtml(shortHex(u.txid, 10, 6))}:${u.vout}</a>
       </td>
       <td class="mono">
-        <div>${shortHex(u.address, 12, 8)}</div>
+        <div>${escHtml(shortHex(u.address, 12, 8))}</div>
         <span class="cyber-badge ${u.is_change ? "badge-cyan" : "badge-orange"}">
           ${u.is_change ? "거스름돈" : "입금"}${u.derivation_index !== null && u.derivation_index !== undefined ? " #" + u.derivation_index : ""}
         </span>
       </td>
       <td>
         <div style="display:flex;align-items:center;gap:6px;">
-          <span class="inline-edit-trigger" onclick="openInlineUtxoTag(this, '${u.outpoint}', '${u.source_tag || "Unknown"}')" title="클릭하여 태그 수정">
+          <span class="inline-edit-trigger" onclick="openInlineUtxoTag(this, '${safeOp}', '${safeTag}')" title="클릭하여 태그 수정">
             ${tagBadgeHtml(u.source_tag, u.is_mixed)}
           </span>
-          ${u.inherited_from ? `<span class="mono" style="font-size:11px;color:var(--neon-yellow);" title="상속 계보: ${u.inherited_from}">↳상속</span>` : ""}
+          ${u.inherited_from ? `<span class="mono" style="font-size:11px;color:var(--neon-yellow);" title="상속 계보: ${escHtml(u.inherited_from)}">↳상속</span>` : ""}
         </div>
       </td>
       <td>
-        <span class="inline-edit-trigger ${!u.memo ? "muted" : ""}" onclick="openInlineUtxoMemo(this, '${u.outpoint}')" data-memo="${(u.memo || "").replace(/"/g, "&quot;")}" title="클릭하여 메모 편집">
-          ${u.memo ? u.memo.replace(/</g, "&lt;") : "메모 추가"}
+        <span class="inline-edit-trigger ${!u.memo ? "muted" : ""}" onclick="openInlineUtxoMemo(this, '${safeOp}')" data-memo="${escHtml(u.memo || "")}" title="클릭하여 메모 편집">
+          ${u.memo ? escHtml(u.memo) : "메모 추가"}
         </span>
       </td>
       <td class="mono" style="font-weight:700;color:var(--neon-green);">
@@ -1428,11 +1548,11 @@ function renderUtxosTable() {
       <td>
         <div style="display:flex;gap:6px;">
           <button class="cyber-btn sm ${u.frozen ? "" : "crimson"}"
-            onclick="updateUtxoMetaInline('${u.outpoint}', null, null, ${!u.frozen})">
+            onclick="updateUtxoMetaInline('${safeOp}', null, null, ${!u.frozen})">
             ${u.frozen ? "해제" : "동결"}
           </button>
           <button class="cyber-btn sm orange"
-            onclick="switchTab('flow', {focusOutpoint: '${u.outpoint}'})">
+            onclick="switchTab('flow', {focusOutpoint: '${safeOp}'})">
             Flow
           </button>
         </div>
@@ -1734,35 +1854,130 @@ async function loadFlowGraph(focusOutpoint = null, focusTxid = null) {
     layoutAndRenderDAG(true);
     updateFlowInspector();
   } catch (e) {
+    if (e?.name === "AbortError") return;
     showToast(`UTXO Flow 그래프 로드 실패: ${e.message}`, true);
   }
 }
 
-function getConnectedLineageSet(startNodeId, edges) {
-  const visited = new Set([startNodeId]);
-  // Upstream ancestors
-  let queue = [startNodeId];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    edges.forEach((e) => {
-      if (e.target === cur && !visited.has(e.source)) {
-        visited.add(e.source);
-        queue.push(e.source);
-      }
-    });
+function _buildFlowAdj(nodes, edges) {
+  const nodeMap = new Map();
+  const parentsMap = new Map();
+  const childrenMap = new Map();
+  for (let i = 0; i < nodes.length; i++) {
+    const id = nodes[i].id;
+    nodeMap.set(id, nodes[i]);
+    parentsMap.set(id, []);
+    childrenMap.set(id, []);
   }
-  // Downstream descendants
-  queue = [startNodeId];
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    edges.forEach((e) => {
-      if (e.source === cur && !visited.has(e.target)) {
-        visited.add(e.target);
-        queue.push(e.target);
+  for (let i = 0; i < edges.length; i++) {
+    const e = edges[i];
+    if (nodeMap.has(e.source) && nodeMap.has(e.target)) {
+      childrenMap.get(e.source).push(e.target);
+      parentsMap.get(e.target).push(e.source);
+    }
+  }
+  return { nodeMap, parentsMap, childrenMap };
+}
+
+function getConnectedLineageSet(startIds, adjOrEdges) {
+  let parentsMap;
+  let childrenMap;
+  if (Array.isArray(adjOrEdges)) {
+    parentsMap = new Map();
+    childrenMap = new Map();
+    for (let i = 0; i < adjOrEdges.length; i++) {
+      const e = adjOrEdges[i];
+      if (!childrenMap.has(e.source)) childrenMap.set(e.source, []);
+      childrenMap.get(e.source).push(e.target);
+      if (!parentsMap.has(e.target)) parentsMap.set(e.target, []);
+      parentsMap.get(e.target).push(e.source);
+    }
+  } else {
+    parentsMap = adjOrEdges.parentsMap;
+    childrenMap = adjOrEdges.childrenMap;
+  }
+
+  const seeds = Array.isArray(startIds) ? startIds : [startIds];
+  const visited = new Set(seeds);
+
+  // Upstream ancestors (single multi-source BFS)
+  const upQ = [...seeds];
+  for (let head = 0; head < upQ.length; head++) {
+    const cur = upQ[head];
+    const pList = parentsMap.get(cur) || [];
+    for (let i = 0; i < pList.length; i++) {
+      const nb = pList[i];
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        upQ.push(nb);
       }
-    });
+    }
+  }
+
+  // Downstream descendants (single multi-source BFS)
+  const downQ = [...seeds];
+  for (let head = 0; head < downQ.length; head++) {
+    const cur = downQ[head];
+    const cList = childrenMap.get(cur) || [];
+    for (let i = 0; i < cList.length; i++) {
+      const nb = cList[i];
+      if (!visited.has(nb)) {
+        visited.add(nb);
+        downQ.push(nb);
+      }
+    }
   }
   return visited;
+}
+
+function _computeFlowHighlightSet(nodes, adj) {
+  if (state.flow.selectedNodeId && adj.nodeMap.has(state.flow.selectedNodeId)) {
+    return getConnectedLineageSet(state.flow.selectedNodeId, adj);
+  }
+  if (state.flow.filter !== "ALL") {
+    const seeds = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      const match =
+        (state.flow.filter === "UNSPENT" && n.is_unspent) ||
+        (state.flow.filter === "Mixed" && (n.is_mixed || n.source_tag === "Mixed")) ||
+        n.source_tag === state.flow.filter;
+      if (match) seeds.push(n.id);
+    }
+    return seeds.length > 0 ? getConnectedLineageSet(seeds, adj) : new Set();
+  }
+  return null;
+}
+
+function updateFlowSelectionHighlight() {
+  const nodes = state.flow.visibleNodes || [];
+  const adj = state.flow._visibleAdj;
+  if (!adj) return;
+  const highlightedSet = _computeFlowHighlightSet(nodes, adj);
+  const edgesLayer = document.getElementById("flow-edges-layer");
+  const nodesLayer = document.getElementById("flow-nodes-layer");
+  if (edgesLayer) {
+    edgesLayer.querySelectorAll(".dag-edge").forEach((path) => {
+      const src = path.getAttribute("data-src");
+      const dst = path.getAttribute("data-dst");
+      const isDimmed = Boolean(highlightedSet && (!highlightedSet.has(src) || !highlightedSet.has(dst)));
+      path.classList.toggle("dimmed", isDimmed);
+    });
+  }
+  if (nodesLayer) {
+    nodesLayer.querySelectorAll(".dag-node-group").forEach((g) => {
+      const id = g.getAttribute("data-node-id");
+      const isSelected = state.flow.selectedNodeId === id;
+      const isDimmed = Boolean(highlightedSet && !highlightedSet.has(id));
+      g.classList.toggle("selected", isSelected);
+      g.classList.toggle("dimmed", isDimmed);
+      const frame = g.querySelector(".node-outer-frame");
+      if (frame) {
+        const n = adj.nodeMap.get(id);
+        frame.setAttribute("stroke-width", isSelected ? "2.6" : n?.kind === "tx" ? "2" : "1.5");
+      }
+    });
+  }
 }
 
 function computeSugiyamaLayout(nodes, edges) {
@@ -1989,7 +2204,8 @@ function layoutAndRenderDAG(autoFit = false) {
   let nodes = allNodes;
   let edges = allEdges;
   if (state.flow.selectedTxFilter && state.flow.selectedTxFilter !== "ALL") {
-    const compSet = getConnectedLineageSet(`tx:${state.flow.selectedTxFilter}`, allEdges);
+    const fullAdj = _buildFlowAdj(allNodes, allEdges);
+    const compSet = getConnectedLineageSet(`tx:${state.flow.selectedTxFilter}`, fullAdj);
     if (compSet.size > 0) {
       nodes = allNodes.filter((n) => compSet.has(n.id));
       edges = allEdges.filter((e) => compSet.has(e.source) && compSet.has(e.target));
@@ -1998,11 +2214,13 @@ function layoutAndRenderDAG(autoFit = false) {
   state.flow.visibleNodes = nodes;
 
   if (nodes.length === 0) {
+    state.flow._visibleAdj = null;
     nodesLayer.innerHTML = `<text x="80" y="100" fill="#7E92B2" font-family="monospace" font-size="14">[NO_TRANSACTION_FLOW] 아직 지갑에 표시할 트랜잭션 흐름이 없습니다.</text>`;
     return;
   }
 
   // Group into connected components and lay out vertically with generous separation
+  const visibleNodeMap = new Map(nodes.map((n) => [n.id, n]));
   const adj = new Map(nodes.map((n) => [n.id, []]));
   edges.forEach((e) => {
     if (adj.has(e.source) && adj.has(e.target)) {
@@ -2017,16 +2235,18 @@ function layoutAndRenderDAG(autoFit = false) {
     const compNodes = [];
     const q = [n.id];
     visited.add(n.id);
-    while (q.length > 0) {
-      const cur = q.shift();
-      const nodeObj = nodes.find((x) => x.id === cur);
+    for (let head = 0; head < q.length; head++) {
+      const cur = q[head];
+      const nodeObj = visibleNodeMap.get(cur);
       if (nodeObj) compNodes.push(nodeObj);
-      (adj.get(cur) || []).forEach((nb) => {
+      const neighbors = adj.get(cur) || [];
+      for (let i = 0; i < neighbors.length; i++) {
+        const nb = neighbors[i];
         if (!visited.has(nb)) {
           visited.add(nb);
           q.push(nb);
         }
-      });
+      }
     }
     const compSet = new Set(compNodes.map((cn) => cn.id));
     const compEdges = edges.filter((e) => compSet.has(e.source) && compSet.has(e.target));
@@ -2034,44 +2254,43 @@ function layoutAndRenderDAG(autoFit = false) {
   });
 
   // Sort components newest-first by max timestamp
-  components.sort((a, b) => {
-    const ta = Math.max(...a.nodes.map((n) => n.timestamp || 0), 0);
-    const tb = Math.max(...b.nodes.map((n) => n.timestamp || 0), 0);
-    return tb - ta;
-  });
+  const maxTs = (arr) => {
+    let m = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const t = arr[i].timestamp || 0;
+      if (t > m) m = t;
+    }
+    return m;
+  };
+  components.sort((a, b) => maxTs(b.nodes) - maxTs(a.nodes));
 
   let yCursor = 30;
   components.forEach((comp) => {
     computeSugiyamaLayout(comp.nodes, comp.edges);
-    const minY = Math.min(...comp.nodes.map((n) => n.y || 0));
-    const maxY = Math.max(...comp.nodes.map((n) => (n.y || 0) + NODE_H));
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < comp.nodes.length; i++) {
+      const ny = comp.nodes[i].y || 0;
+      if (ny < minY) minY = ny;
+      if (ny + NODE_H > maxY) maxY = ny + NODE_H;
+    }
+    if (!isFinite(minY)) minY = 0;
+    if (!isFinite(maxY)) maxY = NODE_H;
     const shiftY = yCursor - minY;
     comp.nodes.forEach((n) => {
       n.y += shiftY;
     });
     yCursor += maxY - minY + 68;
   });
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
-  // Determine highlighted nodes based on filter or selected node lineage
-  let highlightedSet = null;
-  if (state.flow.selectedNodeId && nodeMap.has(state.flow.selectedNodeId)) {
-    highlightedSet = getConnectedLineageSet(state.flow.selectedNodeId, edges);
-  } else if (state.flow.filter !== "ALL") {
-    highlightedSet = new Set();
-    nodes.forEach((n) => {
-      const match =
-        (state.flow.filter === "UNSPENT" && n.is_unspent) ||
-        (state.flow.filter === "Mixed" && (n.is_mixed || n.source_tag === "Mixed")) ||
-        n.source_tag === state.flow.filter;
-      if (match) {
-        getConnectedLineageSet(n.id, edges).forEach((id) => highlightedSet.add(id));
-      }
-    });
-  }
+  const visibleAdj = _buildFlowAdj(nodes, edges);
+  state.flow._visibleAdj = visibleAdj;
+  const nodeMap = visibleAdj.nodeMap;
+  const highlightedSet = _computeFlowHighlightSet(nodes, visibleAdj);
 
-  // 1. Render Cubic Bezier Circuit Edges
+  // 1. Render Cubic Bezier Circuit Edges (batched via DocumentFragment)
   const svgNS = "http://www.w3.org/2000/svg";
+  const edgesFrag = document.createDocumentFragment();
   edges.forEach((e) => {
     const src = nodeMap.get(e.source);
     const dst = nodeMap.get(e.target);
@@ -2092,12 +2311,16 @@ function layoutAndRenderDAG(autoFit = false) {
     path.setAttribute("d", pathData);
     path.setAttribute("stroke", styleInfo.color);
     path.setAttribute("marker-end", styleInfo.marker);
+    path.setAttribute("data-src", src.id);
+    path.setAttribute("data-dst", dst.id);
     path.setAttribute("class", `dag-edge ${isDimmed ? "dimmed" : ""}`);
     g.appendChild(path);
-    edgesLayer.appendChild(g);
+    edgesFrag.appendChild(g);
   });
+  edgesLayer.appendChild(edgesFrag);
 
-  // 2. Render Cyberpunk Chamfered SVG Nodes
+  // 2. Render Cyberpunk Chamfered SVG Nodes (batched via DocumentFragment)
+  const nodesFrag = document.createDocumentFragment();
   nodes.forEach((n) => {
     const theme = getNodeVisualTheme(n);
     const isSelected = state.flow.selectedNodeId === n.id;
@@ -2105,13 +2328,14 @@ function layoutAndRenderDAG(autoFit = false) {
 
     const g = document.createElementNS(svgNS, "g");
     g.setAttribute("transform", `translate(${n.x}, ${n.y})`);
+    g.setAttribute("data-node-id", n.id);
     g.setAttribute("class", `dag-node-group ${isSelected ? "selected" : ""} ${isDimmed ? "dimmed" : ""}`);
     g.style.color = theme.stroke;
 
     g.addEventListener("click", (ev) => {
       ev.stopPropagation();
       state.flow.selectedNodeId = n.id;
-      layoutAndRenderDAG(false);
+      updateFlowSelectionHighlight();
       updateFlowInspector();
     });
 
@@ -2224,7 +2448,7 @@ function layoutAndRenderDAG(autoFit = false) {
     if (n.can_trace_backward) {
       const btnG = document.createElementNS(svgNS, "g");
       btnG.setAttribute("class", "dag-trace-btn");
-      btnG.setAttribute("transform", `translate(${NODE_W - 114}, 72)`);
+      btnG.setAttribute("transform", n.can_trace_forward ? "translate(10, 72)" : `translate(${NODE_W - 114}, 72)`);
       btnG.addEventListener("click", (ev) => {
         ev.stopPropagation();
         traceBackwardNode(n);
@@ -2276,8 +2500,9 @@ function layoutAndRenderDAG(autoFit = false) {
       g.appendChild(btnG);
     }
 
-    nodesLayer.appendChild(g);
+    nodesFrag.appendChild(g);
   });
+  nodesLayer.appendChild(nodesFrag);
 
   if (autoFit) {
     fitFlowToViewport();
@@ -2298,10 +2523,18 @@ function fitFlowToViewport() {
   const nodes = state.flow.visibleNodes?.length ? state.flow.visibleNodes : state.flow.nodes;
   if (!box || nodes.length === 0) return;
 
-  const minX = Math.min(...nodes.map((n) => n.x || 0));
-  const maxX = Math.max(...nodes.map((n) => (n.x || 0) + NODE_W));
-  const minY = Math.min(...nodes.map((n) => n.y || 0));
-  const maxY = Math.max(...nodes.map((n) => (n.y || 0) + NODE_H));
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < nodes.length; i++) {
+    const x = nodes[i].x || 0;
+    const y = nodes[i].y || 0;
+    if (x < minX) minX = x;
+    if (x + NODE_W > maxX) maxX = x + NODE_W;
+    if (y < minY) minY = y;
+    if (y + NODE_H > maxY) maxY = y + NODE_H;
+  }
 
   const graphW = Math.max(400, maxX - minX + 80);
   const graphH = Math.max(300, maxY - minY + 100);
@@ -2439,10 +2672,10 @@ function updateFlowInspector() {
     const newMemo = document.getElementById("insp-memo-input").value.trim();
     if (node.kind === "tx") {
       await updateTxMetaInline(node.txid, newTag, newMemo);
+      await loadFlowGraph(state.flow.focusOutpoint, state.flow.focusTxid);
     } else if (node.outpoint) {
       await updateUtxoMetaInline(node.outpoint, newTag, newMemo, null);
     }
-    await loadFlowGraph(state.flow.focusOutpoint, state.flow.focusTxid);
   };
 
   // UTXO Freeze & Spend buttons
@@ -2577,7 +2810,7 @@ async function renderStep2PsbtQr(res) {
     if (res.qr && res.qr.data_url) {
       qrBox.innerHTML = `<div class="qr-neon-frame" style="margin-top:8px;"><div class="qr-white-pad"><img src="${res.qr.data_url}" alt="PSBT QR" /></div></div>`;
     } else {
-      qrBox.innerHTML = `<div class="mono" style="font-size:11.5px;color:var(--neon-yellow);margin-top:6px;">${res.qr?.message || ""}</div>`;
+      qrBox.innerHTML = `<div class="mono" style="font-size:11.5px;color:var(--neon-yellow);margin-top:6px;">${escHtml(res.qr?.message || "")}</div>`;
     }
     return;
   }
@@ -2602,7 +2835,7 @@ async function renderStep2PsbtQr(res) {
   } catch (e) {
     ctrlEl?.classList.add("hidden");
     if (infoEl) infoEl.textContent = "UR 생성 실패";
-    qrBox.innerHTML = `<div class="mono" style="font-size:11.5px;color:var(--neon-crimson);">${e.message}</div>`;
+    qrBox.innerHTML = `<div class="mono" style="font-size:11.5px;color:var(--neon-crimson);">${escHtml(e.message)}</div>`;
   }
 }
 
@@ -2892,14 +3125,14 @@ window.submitRbfPsbt = async function () {
 
 function renderPsbtPreviewCard({ title, inputs, outputs, fee_sats, vsize, fee_rate }) {
   const html = `
-    <div class="mono" style="color:var(--neon-cyan);font-weight:700;margin-bottom:8px;">${title}</div>
+    <div class="mono" style="color:var(--neon-cyan);font-weight:700;margin-bottom:8px;">${escHtml(title)}</div>
     <div style="margin-bottom:10px;">
       <div class="hud-micro-label" style="color:var(--neon-orange);">입력 (INPUTS: ${inputs.length}개)</div>
       ${inputs
         .map(
           (inp) => `
         <div style="display:flex;justify-content:space-between;padding:5px 0;border-bottom:1px dashed var(--border-dim);">
-          <span class="mono" style="font-size:11.5px;">${shortHex(inp.outpoint, 10, 6)} ${tagBadgeHtml(inp.source_tag)}</span>
+          <span class="mono" style="font-size:11.5px;">${escHtml(shortHex(inp.outpoint, 10, 6))} ${tagBadgeHtml(inp.source_tag)}</span>
           <span class="mono" style="font-weight:700;">${fmtSats(inp.sats)}</span>
         </div>
       `
@@ -2916,7 +3149,7 @@ function renderPsbtPreviewCard({ title, inputs, outputs, fee_sats, vsize, fee_ra
             ${
               out.is_op_return
                 ? `<span class="cyber-badge badge-yellow">OP_RETURN</span> ${escHtml(out.op_return_text || "(empty)")}`
-                : `${shortHex(out.address, 12, 8)} ${
+                : `${escHtml(shortHex(out.address, 12, 8))} ${
                     out.is_change
                       ? '<span class="cyber-badge badge-cyan">내 거스름돈</span>'
                       : '<span class="cyber-badge badge-orange">받는 주소</span>'
@@ -3112,14 +3345,14 @@ function renderNewWalletSigners() {
       </div>
       <input type="text" class="cyber-input" style="margin-bottom:8px;" autocomplete="off" spellcheck="false"
         placeholder="xpub... / zpub... / ypub... / Zpub... / Ypub..."
-        value="${s.key}"
+        value="${escHtml(s.key)}"
         oninput="updateSignerField(${idx}, 'key', this.value)" />
       <div class="grid-2">
         <input type="text" class="cyber-input" autocomplete="off" spellcheck="false" placeholder="선택: 마스터 핑거프린트 (예: 73c5da0a)"
-          value="${s.fingerprint}"
+          value="${escHtml(s.fingerprint)}"
           oninput="updateSignerField(${idx}, 'fingerprint', this.value)" />
         <input type="text" class="cyber-input" autocomplete="off" spellcheck="false" placeholder="선택: 파생 경로 (예: 84h/0h/0h)"
-          value="${s.derivation_path}"
+          value="${escHtml(s.derivation_path)}"
           oninput="updateSignerField(${idx}, 'derivation_path', this.value)" />
       </div>
     `;
@@ -3365,7 +3598,6 @@ async function submitCreateNewWallet() {
     scanTs = Math.floor(new Date(dateVal).getTime() / 1000);
   }
 
-  const origHtml = btn ? btn.innerHTML : "";
   if (btn) {
     btn.disabled = true;
     btn.classList.add("is-loading");
@@ -3403,7 +3635,8 @@ async function submitCreateNewWallet() {
     if (btn) {
       btn.disabled = false;
       btn.classList.remove("is-loading");
-      btn.innerHTML = origHtml || "워치온리 지갑 생성 및 등록";
+      const rawLabel = "워치온리 지갑 생성 및 등록";
+      btn.textContent = window.t ? window.t(rawLabel) : rawLabel;
     }
   }
 }
@@ -3475,13 +3708,18 @@ function renderManageWalletsList() {
         </div>
       </div>
       <div class="wallet-manage-actions">
-        <button class="cyber-btn sm" onclick="rescanWalletFromManager('${w.name}', '${disp.replace(/'/g, "\\'")}')">재스캔</button>
-        <button class="cyber-btn sm ${isQrActive ? "primary" : ""}" onclick="showWalletDescriptorQr('${w.name}', '${disp.replace(/'/g, "\\'")}')">QR</button>
-        <button class="cyber-btn sm" onclick="exportWalletDescriptor('${w.name}', '${disp.replace(/'/g, "\\'")}')">백업</button>
-        <button class="cyber-btn sm" onclick="renameWalletFromManager('${w.name}', '${disp.replace(/'/g, "\\'")}')">이름</button>
-        <button class="cyber-btn sm crimson" onclick="deleteRegisteredWallet('${w.name}', '${disp.replace(/'/g, "\\'")}')">삭제</button>
+        <button class="cyber-btn sm" data-action="rescan">재스캔</button>
+        <button class="cyber-btn sm ${isQrActive ? "primary" : ""}" data-action="qr">QR</button>
+        <button class="cyber-btn sm" data-action="export">백업</button>
+        <button class="cyber-btn sm" data-action="rename">이름</button>
+        <button class="cyber-btn sm crimson" data-action="delete">삭제</button>
       </div>
     `;
+    row.querySelector('[data-action="rescan"]')?.addEventListener("click", () => rescanWalletFromManager(w.name, disp));
+    row.querySelector('[data-action="qr"]')?.addEventListener("click", () => showWalletDescriptorQr(w.name, disp));
+    row.querySelector('[data-action="export"]')?.addEventListener("click", () => exportWalletDescriptor(w.name, disp));
+    row.querySelector('[data-action="rename"]')?.addEventListener("click", () => renameWalletFromManager(w.name, disp));
+    row.querySelector('[data-action="delete"]')?.addEventListener("click", () => deleteRegisteredWallet(w.name, disp));
     box.appendChild(row);
   });
 }
@@ -3747,43 +3985,80 @@ document.addEventListener("DOMContentLoaded", async () => {
     });
   });
 
-  // Network mode switch (Local / VPN)
+  // Network mode switch (Local / VPN) — serialized coalescing queue to prevent rapid-toggle races
   document.querySelectorAll("#network-mode-switch .net-mode-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const mode = btn.dataset.mode;
+      if (mode !== "local" && mode !== "vpn") return;
+
+      pendingNetworkMode = mode;
+      abortNetworkRequests();
+      updateNetworkModeUI({ mode, host: state.nodeStatus?.network?.host || "" });
+
+      if (isSwitchingNetwork) return;
+      isSwitchingNetwork = true;
       try {
-        const net = await apiCall("/api/node/network", {
-          method: "POST",
-          body: JSON.stringify({ mode }),
-        });
-        updateNetworkModeUI(net);
-        const coreOk = await loadNodeStatus();
-        if (coreOk) {
-          await loadWallets();
-          await switchTab(state.activeTab, {
-            focusOutpoint: state.flow.focusOutpoint,
-            focusTxid: state.flow.focusTxid,
-          });
+        while (pendingNetworkMode) {
+          const targetMode = pendingNetworkMode;
+          pendingNetworkMode = null;
+          const myEpoch = networkEpoch;
+          try {
+            const net = await apiCall("/api/node/network", {
+              method: "POST",
+              body: JSON.stringify({ mode: targetMode }),
+            });
+            if (net?.epoch) {
+              lastServerNetworkEpoch = Math.max(lastServerNetworkEpoch, Number(net.epoch));
+            }
+            if (pendingNetworkMode || myEpoch !== networkEpoch) {
+              continue;
+            }
+            updateNetworkModeUI(net);
+            const coreOk = await loadNodeStatus({ expectedEpoch: myEpoch });
+            if (pendingNetworkMode || myEpoch !== networkEpoch) {
+              continue;
+            }
+            if (coreOk) {
+              await loadWallets(null, { expectedEpoch: myEpoch });
+            }
+            if (pendingNetworkMode || myEpoch !== networkEpoch) {
+              continue;
+            }
+            const shownMode = (net.mode || targetMode).toUpperCase();
+            showToast(`[NET] ${shownMode} 모드 전환 (${net.host || "-"})`);
+          } catch (e) {
+            if (e?.name === "AbortError" || pendingNetworkMode || myEpoch !== networkEpoch) {
+              continue;
+            }
+            const actual = state.nodeStatus?.network;
+            if (actual) updateNetworkModeUI(actual);
+            showToast(`네트워크 전환 실패: ${e.message}`, true);
+          }
         }
-        showToast(`[NET] ${mode.toUpperCase()} 모드 전환 (${net.active.toUpperCase()}: ${net.host})`);
-      } catch (e) {
-        showToast(`네트워크 전환 실패: ${e.message}`, true);
+      } finally {
+        isSwitchingNetwork = false;
       }
     });
   });
 
   // Manual sync refresh
   document.getElementById("btn-refresh-all").addEventListener("click", async () => {
-    const coreOk = await loadNodeStatus();
+    const myEpoch = networkEpoch;
+    const coreOk = await loadNodeStatus({ expectedEpoch: myEpoch });
+    if (myEpoch !== networkEpoch) return;
     if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
-      await loadWallets();
+      await loadWallets(null, { expectedEpoch: myEpoch });
     } else if (coreOk) {
       await switchTab(state.activeTab, {
         focusOutpoint: state.flow.focusOutpoint,
         focusTxid: state.flow.focusTxid,
       });
     }
-    showToast("[SYNC_OK] 풀노드 및 Electrs 데이터 동기화 완료");
+    if (coreOk) {
+      showToast("[SYNC_OK] 풀노드 및 Electrs 데이터 동기화 완료");
+    } else {
+      showToast("노드 연결 실패: Core RPC 응답 없음", true);
+    }
   });
 
   // Transactions search
@@ -3844,7 +4119,7 @@ document.addEventListener("DOMContentLoaded", async () => {
       btn.classList.add("primary");
       state.flow.filter = btn.dataset.filter;
       state.flow.selectedNodeId = null;
-      layoutAndRenderDAG(false);
+      updateFlowSelectionHighlight();
       updateFlowInspector();
     });
   });
@@ -3856,31 +4131,39 @@ document.addEventListener("DOMContentLoaded", async () => {
     updateFlowInspector();
   });
 
+  const canvasBox = document.getElementById("flow-canvas-box");
+  const zoomAroundCenter = (delta) => {
+    const oldZoom = state.flow.zoom;
+    const newZoom = Math.min(2.5, Math.max(0.25, Number((oldZoom + delta).toFixed(2))));
+    if (newZoom !== oldZoom) {
+      const cx = (canvasBox.clientWidth || 900) / 2;
+      const cy = (canvasBox.clientHeight || 560) / 2;
+      const ratio = newZoom / oldZoom;
+      state.flow.panX = cx - (cx - state.flow.panX) * ratio;
+      state.flow.panY = cy - (cy - state.flow.panY) * ratio;
+      state.flow.zoom = newZoom;
+      applyFlowViewportTransform();
+    }
+  };
+
   document.getElementById("btn-flow-clear-focus").addEventListener("click", () => {
     state.flow.selectedNodeId = null;
     loadFlowGraph(null, null);
   });
-  document.getElementById("btn-flow-zoom-in").addEventListener("click", () => {
-    state.flow.zoom = Math.min(2.4, Number((state.flow.zoom + 0.15).toFixed(2)));
-    applyFlowViewportTransform();
-  });
-  document.getElementById("btn-flow-zoom-out").addEventListener("click", () => {
-    state.flow.zoom = Math.max(0.25, Number((state.flow.zoom - 0.15).toFixed(2)));
-    applyFlowViewportTransform();
-  });
+  document.getElementById("btn-flow-zoom-in").addEventListener("click", () => zoomAroundCenter(0.15));
+  document.getElementById("btn-flow-zoom-out").addEventListener("click", () => zoomAroundCenter(-0.15));
   document.getElementById("btn-flow-reset-zoom").addEventListener("click", () => {
     fitFlowToViewport();
   });
 
-  const canvasBox = document.getElementById("flow-canvas-box");
   let dragMoved = false;
   let downX = 0;
   let downY = 0;
 
   canvasBox.addEventListener("mousedown", (e) => {
+    dragMoved = false;
     if (e.target.closest(".dag-node-group")) return;
     state.flow.isDragging = true;
-    dragMoved = false;
     downX = e.clientX;
     downY = e.clientY;
     state.flow.dragStartX = e.clientX - state.flow.panX;
@@ -3897,6 +4180,7 @@ document.addEventListener("DOMContentLoaded", async () => {
   });
   window.addEventListener("mouseup", () => {
     state.flow.isDragging = false;
+    setTimeout(() => { dragMoved = false; }, 0);
   });
   canvasBox.addEventListener(
     "wheel",
@@ -3925,7 +4209,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
     if (!e.target.closest(".dag-node-group")) {
       state.flow.selectedNodeId = null;
-      layoutAndRenderDAG(false);
+      updateFlowSelectionHighlight();
       updateFlowInspector();
     }
   });
@@ -4310,17 +4594,32 @@ document.addEventListener("DOMContentLoaded", async () => {
     await loadWallets();
   }
 
-  // Periodic background status, reconnect recovery & scan progress check
-  setInterval(async () => {
-    if (state.vaultLocked) return;
-    const coreOk = await loadNodeStatus();
-    if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
-      await loadWallets();
-    } else if (coreOk && state.activeWallet) {
-      try {
-        const st = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/status`);
-        updateScanBanner(st.scanning);
-      } catch (_) {}
-    }
-  }, 8000);
+  // Periodic background status, reconnect recovery & scan progress check (non-overlapping)
+  function scheduleNodeStatusPoll() {
+    setTimeout(async () => {
+      if (!state.vaultLocked && !isSwitchingNetwork && !isPollingStatus) {
+        isPollingStatus = true;
+        const pollEpoch = networkEpoch;
+        try {
+          const coreOk = await loadNodeStatus({ expectedEpoch: pollEpoch });
+          if (pollEpoch === networkEpoch && !isSwitchingNetwork) {
+            if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
+              await loadWallets(null, { expectedEpoch: pollEpoch });
+            } else if (coreOk && state.activeWallet) {
+              try {
+                const st = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/status`);
+                if (pollEpoch === networkEpoch) {
+                  updateScanBanner(st.scanning);
+                }
+              } catch (_) {}
+            }
+          }
+        } finally {
+          isPollingStatus = false;
+        }
+      }
+      scheduleNodeStatusPoll();
+    }, 8000);
+  }
+  scheduleNodeStatusPoll();
 });

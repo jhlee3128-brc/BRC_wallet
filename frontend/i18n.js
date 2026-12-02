@@ -6,7 +6,7 @@
 (function () {
   const I18N_EXACT = {
     // Navigation & Topbar
-    "대시보드": { ko: "대시보드", en: "Dashboard", jp: "ダッシュ보드".replace("보드", "ボード") },
+    "대시보드": { ko: "대시보드", en: "Dashboard", jp: "ダッシュボード" },
     "거래 내역": { ko: "거래 내역", en: "Transactions", jp: "取引履歴" },
     "받기": { ko: "받기", en: "Receive", jp: "受取" },
     "보내기": { ko: "보내기", en: "Send", jp: "送金" },
@@ -512,10 +512,10 @@
       jp: () => `同期完了`
     },
     {
-      re: /^\[NET\]\s*([A-Za-z0-9_]+)\s*모드 전환\s*\(([A-Za-z0-9_]+):\s*(.+)\)$/,
-      ko: (m) => `네트워크: ${m[1]} → ${m[2]}`,
-      en: (m) => `Network: ${m[1]} → ${m[2]}`,
-      jp: (m) => `ネットワーク: ${m[1]} → ${m[2]}`
+      re: /^\[NET\]\s*([A-Za-z0-9_]+)\s*모드 전환\s*\((?:[A-Za-z0-9_]+:\s*)?(.+)\)$/,
+      ko: (m) => `네트워크: ${m[1]} (${m[2]})`,
+      en: (m) => `Network: ${m[1]} (${m[2]})`,
+      jp: (m) => `ネットワーク: ${m[1]} (${m[2]})`
     },
     {
       re: /^(.+)\s*\[MFP 미포함\]$/,
@@ -546,6 +546,12 @@
       ko: () => `미서명 PSBT 생성 완료`,
       en: () => `Unsigned PSBT created`,
       jp: () => `未署名PSBT作成完了`
+    },
+    {
+      re: /^\[BROADCAST_SUCCESS\]\s*브로드캐스트 성공!\s*TXID:\s*(.+)$/,
+      ko: (m) => `브로드캐스트 완료 · TXID: ${m[1]}`,
+      en: (m) => `Broadcast complete · TXID: ${m[1]}`,
+      jp: (m) => `送信完了 · TXID: ${m[1]}`
     },
     {
       re: /^\[BROADCAST_SUCCESS\].*$/,
@@ -662,12 +668,6 @@
       jp: (m) => `${m[1]} 承認 · ${m[2]}`
     },
     {
-      re: /^\[BROADCAST_SUCCESS\]\s*브로드캐스트 성공!\s*TXID:\s*(.+)$/,
-      ko: (m) => `브로드캐스트 완료 · TXID: ${m[1]}`,
-      en: (m) => `Broadcast complete · TXID: ${m[1]}`,
-      jp: (m) => `送信完了 · TXID: ${m[1]}`
-    },
-    {
       re: /^\[경고\]\s*WARNING:\s*서로 다른 출처\((.+?)\)의 UTXO가 병합되어.*$/,
       ko: (m) => `자금 혼합 경고: 서로 다른 출처 태그 ${m[1]} 병합`,
       en: (m) => `Privacy Warning: Mixing different source tags ${m[1]}`,
@@ -778,8 +778,8 @@
     {
       re: /^(.+?)\s*실패:\s*(.+)$/,
       ko: (m) => `${m[1]} 실패: ${m[2]}`,
-      en: (m) => `Error: ${m[2]}`,
-      jp: (m) => `エラー: ${m[2]}`
+      en: (m) => `Error (${m[1]}): ${m[2]}`,
+      jp: (m) => `エラー (${m[1]}): ${m[2]}`
     }
   ];
 
@@ -845,7 +845,7 @@
             ["복사", "Copy"],
             ["상세", "Detail"],
             ["삭제", "Delete"],
-            ["완료", "Ready"],
+            ["완료", "Complete"],
             ["언로드", "Unloaded"],
             ["활성", "Active"],
             ["미포함", "None"],
@@ -1012,9 +1012,39 @@
     });
     applyI18nToNode(document.body);
 
-    const observer = new MutationObserver(() => {
-      if (!isApplying) {
+    const pendingNodes = new Set();
+    let rafId = 0;
+    const flushI18nQueue = () => {
+      rafId = 0;
+      if (isApplying || pendingNodes.size === 0) {
+        pendingNodes.clear();
+        return;
+      }
+      if (pendingNodes.size > 12 || pendingNodes.has(document.body)) {
+        pendingNodes.clear();
         applyI18nToNode(document.body);
+        return;
+      }
+      const list = Array.from(pendingNodes);
+      pendingNodes.clear();
+      list.forEach((n) => {
+        if (document.body.contains(n)) applyI18nToNode(n);
+      });
+    };
+    const observer = new MutationObserver((mutations) => {
+      if (isApplying) return;
+      for (let i = 0; i < mutations.length; i++) {
+        const m = mutations[i];
+        if (m.type === "childList") {
+          for (let j = 0; j < m.addedNodes.length; j++) {
+            pendingNodes.add(m.addedNodes[j]);
+          }
+        } else if (m.target) {
+          pendingNodes.add(m.target);
+        }
+      }
+      if (!rafId && pendingNodes.size > 0) {
+        rafId = requestAnimationFrame(flushI18nQueue);
       }
     });
     observer.observe(document.body, {

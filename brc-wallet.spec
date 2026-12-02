@@ -18,9 +18,14 @@ else:
 hiddenimports = [
     'uvicorn.logging',
     'uvicorn.loops.auto',
+    'uvicorn.loops.asyncio',
     'uvicorn.protocols.http.auto',
+    'uvicorn.protocols.http.h11_impl',
     'uvicorn.protocols.websockets.auto',
     'uvicorn.lifespan.on',
+    'uvicorn.lifespan.off',
+    'python_multipart',
+    'zxingcpp',
 ]
 hiddenimports += collect_submodules('bitcoin_qr_tools')
 hiddenimports += collect_submodules('urtypes')

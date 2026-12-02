@@ -7,7 +7,7 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import qrcode
 import zxingcpp
@@ -52,6 +52,8 @@ from backend.rpc import (
     electrs_client,
     extract_mfp_from_descriptors,
     format_origin_and_key,
+    get_network_epoch,
+    get_network_snapshot,
     get_node_config,
     infer_script_type_from_key,
     rpc_client,
@@ -86,7 +88,8 @@ app.add_middleware(
 @app.middleware("http")
 async def vault_lock_guard(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/node/status":
+    public_paths = {"/api/auth/status", "/api/auth/unlock", "/api/auth/lock", "/api/node/status"}
+    if path.startswith("/api/") and path not in public_paths:
         if not is_vault_unlocked():
             return JSONResponse(
                 status_code=423,
@@ -126,6 +129,18 @@ def ensure_wallet_loaded_and_registered(wallet_name: str) -> Dict[str, Any]:
         except BitcoinRPCError as e:
             if "already loaded" not in str(e).lower():
                 raise HTTPException(status_code=400, detail=f"지갑 로드 실패 ({wallet_name}): {e}")
+
+    try:
+        winfo = rpc_client.call("getwalletinfo", wallet=wallet_name, timeout=5.0) or {}
+        if winfo.get("private_keys_enabled", False):
+            raise HTTPException(
+                status_code=400,
+                detail="보안 경고: 개인키가 포함된 지갑(private_keys_enabled=True)은 워치온리 앱에서 사용할 수 없습니다.",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        pass
 
     try:
         rpc_client.call("setwalletflag", ["avoid_reuse", True], wallet=wallet_name)
@@ -221,11 +236,12 @@ def get_all_wallet_utxos(wallet: str) -> List[Dict[str, Any]]:
         confs = 1
         try:
             txout = rpc_client.call("gettxout", [txid, vout, True])
-            if txout:
-                amount_btc = float(txout.get("value", amount_btc))
-                confs = int(txout.get("confirmations", 1))
-                spk = txout.get("scriptPubKey", {})
-                addr = spk.get("address") or (spk.get("addresses") or [addr])[0]
+            if not txout:
+                continue
+            amount_btc = float(txout.get("value", amount_btc))
+            confs = int(txout.get("confirmations", 1))
+            spk = txout.get("scriptPubKey", {})
+            addr = spk.get("address") or (spk.get("addresses") or [addr])[0]
         except Exception:
             pass
         result.append(
@@ -489,19 +505,31 @@ def api_get_node_config():
 
 @app.post("/api/node/config")
 def api_set_node_config(req: NodeConfigRequest):
-    return update_node_config(
-        local_host=req.local_host,
-        vpn_host=req.vpn_host,
-        rpc_port=req.rpc_port,
-        electrs_port=req.electrs_port,
-        rpc_user=req.rpc_user,
-        rpc_pass=req.rpc_pass,
-    )
+    try:
+        return update_node_config(
+            local_host=req.local_host,
+            vpn_host=req.vpn_host,
+            rpc_port=req.rpc_port,
+            electrs_port=req.electrs_port,
+            rpc_user=req.rpc_user,
+            rpc_pass=req.rpc_pass,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 @app.get("/api/node/network")
 def api_get_network_mode():
-    return apply_network_mode()
+    snap = get_network_snapshot()
+    return {
+        "mode": snap["mode"],
+        "active": snap["active"],
+        "host": snap["host"],
+        "local_host": snap["local_host"],
+        "vpn_host": snap["vpn_host"],
+        "epoch": snap["epoch"],
+        "needs_setup": snap["needs_setup"],
+    }
 
 
 @app.post("/api/node/network")
@@ -509,6 +537,11 @@ def api_set_network_mode(req: NetworkModeRequest):
     mode = (req.mode or "").strip().lower()
     if mode not in ("local", "vpn"):
         raise HTTPException(status_code=400, detail="지원하지 않는 네트워크 모드입니다. (local, vpn)")
+    if mode == "vpn" and not get_network_snapshot().get("vpn_host"):
+        raise HTTPException(
+            status_code=400,
+            detail="VPN 호스트가 설정되어 있지 않습니다. 노드 연결 설정에서 VPN 호스트를 먼저 입력하세요.",
+        )
     return apply_network_mode(mode=mode, persist=True)
 
 
@@ -522,19 +555,41 @@ def api_node_status():
             "electrs": {"connected": False, "height": 0},
             "fees": {"fast": 12.0, "medium": 6.0, "slow": 2.0, "fallback": True},
             "specs": WALLET_SPECS,
-            "network": {"mode": "local", "active": "local", "host": "", "needs_setup": False},
+            "network": {"mode": "local", "active": "local", "host": "", "epoch": 0, "needs_setup": False},
         }
-    net_info = apply_network_mode()
+    snap = get_network_snapshot()
+    snap_host = snap["host"]
+    snap_rpc_port = snap["rpc_port"]
+    snap_electrs_port = snap["electrs_port"]
+    snap_auth = (snap["rpc_user"], snap["rpc_pass"])
+    snap_epoch = snap["epoch"]
+
+    net_info = {
+        "mode": snap["mode"],
+        "active": snap["active"],
+        "host": snap_host,
+        "local_host": snap["local_host"],
+        "vpn_host": snap["vpn_host"],
+        "epoch": snap_epoch,
+        "needs_setup": snap["needs_setup"],
+        "stale": False,
+    }
     core_status = {
         "connected": False,
         "chain": "main",
         "blocks": 0,
         "headers": 0,
         "progress": 0.0,
-        "host": f"{rpc_client.host}:{rpc_client.port}",
+        "host": f"{snap_host}:{snap_rpc_port}",
     }
     try:
-        info = rpc_client.call("getblockchaininfo", timeout=6.0)
+        info = rpc_client.call(
+            "getblockchaininfo",
+            timeout=5.0,
+            host_override=snap_host,
+            port_override=snap_rpc_port,
+            auth_override=snap_auth,
+        )
         core_status.update(
             {
                 "connected": True,
@@ -548,14 +603,26 @@ def api_node_status():
     except Exception as e:
         core_status["error"] = str(e)
 
-    electrs_status = electrs_client.get_status()
+    electrs_status = electrs_client.get_status(
+        host_override=snap_host,
+        port_override=snap_electrs_port,
+    )
 
     fees = {"fast": 12.0, "medium": 6.0, "slow": 2.0, "fallback": False}
-    if core_status["connected"]:
+    if core_status["connected"] and snap_epoch == get_network_epoch():
         try:
-            f_fast = rpc_client.call("estimatesmartfee", [2])
-            f_med = rpc_client.call("estimatesmartfee", [6])
-            f_slow = rpc_client.call("estimatesmartfee", [24])
+            f_fast = rpc_client.call(
+                "estimatesmartfee", [2], timeout=4.0,
+                host_override=snap_host, port_override=snap_rpc_port, auth_override=snap_auth,
+            )
+            f_med = rpc_client.call(
+                "estimatesmartfee", [6], timeout=4.0,
+                host_override=snap_host, port_override=snap_rpc_port, auth_override=snap_auth,
+            )
+            f_slow = rpc_client.call(
+                "estimatesmartfee", [24], timeout=4.0,
+                host_override=snap_host, port_override=snap_rpc_port, auth_override=snap_auth,
+            )
             # BTC/kvB -> sat/vB = * 100,000
             if f_fast.get("feerate"):
                 fees["fast"] = max(1.0, round(float(f_fast["feerate"]) * 100_000, 1))
@@ -568,6 +635,7 @@ def api_node_status():
         except Exception:
             fees["fallback"] = True
 
+    net_info["stale"] = snap_epoch != get_network_epoch()
     return {
         "core": core_status,
         "electrs": electrs_status,
@@ -581,29 +649,26 @@ def api_node_status():
 def api_list_wallets():
     loaded = []
     in_dir = []
-    node_queried = False
+    loaded_ok = False
+    dir_ok = False
     try:
         loaded = rpc_client.call("listwallets") or []
-        node_queried = True
+        loaded_ok = True
     except Exception:
         pass
     try:
         wdir = rpc_client.call("listwalletdir") or {}
         in_dir = [w.get("name") for w in wdir.get("wallets", []) if w.get("name")]
-        node_queried = True
+        dir_ok = True
     except Exception:
         pass
 
     db_meta = get_all_wallets_meta()
     node_set = set(loaded) | set(in_dir)
-    if node_queried:
-        for n in list(db_meta.keys()):
-            if n not in node_set:
-                mark_wallet_deleted(n)
-                db_meta.pop(n, None)
+    node_fully_queried = loaded_ok and dir_ok
     all_names = [
         n for n, m in db_meta.items()
-        if int(m.get("deleted") or 0) == 0 and (not node_queried or n in node_set)
+        if int(m.get("deleted") or 0) == 0 and (not node_fully_queried or n in node_set)
     ]
 
     wallets_out = []
@@ -861,7 +926,7 @@ def api_create_wallet(req: CreateWalletRequest):
     raw_joined = " ".join(
         [s.key for s in req.signers] + [req.receive_descriptor, req.change_descriptor, req.multipath_descriptor]
     )
-    if any(priv in raw_joined for priv in ("xprv", "yprv", "zprv", "Yprv", "Zprv", "tprv")):
+    if any(priv in raw_joined for priv in ("xprv", "yprv", "zprv", "Yprv", "Zprv", "tprv", "uprv", "vprv", "Uprv", "Vprv")):
         raise HTTPException(
             status_code=400,
             detail="보안 경고: 개인키(xprv/zprv 등)는 절대 입력할 수 없습니다. 워치온리 공개키만 허용됩니다.",
@@ -949,6 +1014,20 @@ def api_create_wallet(req: CreateWalletRequest):
             if not raw_change_desc:
                 raw_change_desc = raw_recv_desc.replace("/0/*", "/1/*")
 
+        try:
+            raw_recv_desc = re.sub(
+                r"\b([yzYZ]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
+                lambda m: convert_to_xpub(m.group(1))[0],
+                raw_recv_desc,
+            )
+            raw_change_desc = re.sub(
+                r"\b([yzYZ]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
+                lambda m: convert_to_xpub(m.group(1))[0],
+                raw_change_desc,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=f"디스크립터 확장 공개키 오류: {e}")
+
     # Compute checksums via getdescriptorinfo
     try:
         recv_info = rpc_client.call("getdescriptorinfo", [raw_recv_desc])
@@ -958,16 +1037,8 @@ def api_create_wallet(req: CreateWalletRequest):
     except BitcoinRPCError as e:
         raise HTTPException(status_code=400, detail=f"디스크립터 검증 실패 (getdescriptorinfo): {e}")
 
-    # Deterministic node wallet name from receive descriptor to prevent duplicate folders on re-import
+    # Deterministic node wallet name from receive descriptor to prevent duplicate folders or hijacking
     wname = f"vault_{hashlib.sha256(checked_recv.encode('utf-8')).hexdigest()[:12]}"
-    if re.fullmatch(r"[A-Za-z0-9_\-\.]{1,50}", display_name):
-        try:
-            wdir = rpc_client.call("listwalletdir") or {}
-            dir_names = {w.get("name") for w in wdir.get("wallets", []) if w.get("name")}
-            if display_name in dir_names:
-                wname = display_name
-        except Exception:
-            pass
 
     # Create or load Watch-Only wallet (disable_private_keys=True, blank=True, descriptors=True)
     wallet_already_existed = False
@@ -990,6 +1061,19 @@ def api_create_wallet(req: CreateWalletRequest):
         else:
             raise HTTPException(status_code=400, detail=f"워치온리 지갑 생성 실패: {e}")
 
+    if wallet_already_existed:
+        try:
+            winfo = rpc_client.call("getwalletinfo", wallet=wname, timeout=5.0) or {}
+            if winfo.get("private_keys_enabled", False):
+                raise HTTPException(
+                    status_code=400,
+                    detail="보안 경고: 개인키가 활성화된 지갑에는 연결할 수 없습니다.",
+                )
+        except HTTPException:
+            raise
+        except Exception:
+            pass
+
     # Check if the existing node wallet already contains the exact same descriptors (multi-PC attach without rescan)
     attached_existing = False
     if wallet_already_existed:
@@ -1008,24 +1092,25 @@ def api_create_wallet(req: CreateWalletRequest):
         except Exception:
             pass
 
-    import_payload = [
-        {
-            "desc": checked_recv,
-            "timestamp": scan_ts,
-            "active": True,
-            "internal": False,
-            "range": [0, 1000],
-            "watchonly": True,
-        },
-        {
-            "desc": checked_change,
-            "timestamp": scan_ts,
-            "active": True,
-            "internal": True,
-            "range": [0, 1000],
-            "watchonly": True,
-        },
-    ]
+    recv_entry: Dict[str, Any] = {
+        "desc": checked_recv,
+        "timestamp": scan_ts,
+        "active": True,
+        "internal": False,
+    }
+    if recv_info.get("isrange", True):
+        recv_entry["range"] = [0, 1000]
+
+    change_entry: Dict[str, Any] = {
+        "desc": checked_change,
+        "timestamp": scan_ts,
+        "active": True,
+        "internal": True,
+    }
+    if change_info.get("isrange", True):
+        change_entry["range"] = [0, 1000]
+
+    import_payload = [recv_entry, change_entry]
 
     # Save metadata first
     upsert_wallet_meta(
@@ -1072,6 +1157,15 @@ def api_create_wallet(req: CreateWalletRequest):
         try:
             res = rpc_client.call("importdescriptors", [import_payload], wallet=wname, timeout=300.0)
             import_result_holder["result"] = res
+            if isinstance(res, list):
+                failed = [item for item in res if isinstance(item, dict) and not item.get("success", False)]
+                if failed:
+                    err_msgs = [
+                        (f.get("error") or {}).get("message") or str(f.get("error") or "importdescriptors failed")
+                        for f in failed
+                    ]
+                    import_result_holder["error"] = "; ".join(err_msgs)
+                    return
             # Refresh detected metadata if advanced mode
             if req.mode != "easy":
                 det = rpc_client.detect_wallet_meta_from_node(wname)
@@ -1095,6 +1189,7 @@ def api_create_wallet(req: CreateWalletRequest):
     t.join(timeout=3.5)
 
     if import_result_holder["done"] and import_result_holder["error"]:
+        mark_wallet_deleted(wname)
         raise HTTPException(status_code=400, detail=f"디스크립터 등록 실패: {import_result_holder['error']}")
 
     return {
@@ -1711,14 +1806,14 @@ def api_list_wallet_addresses(wallet: str):
     if not next_unused:
         try:
             new_addr = rpc_client.call("getnewaddress", ["", meta.get("address_type", "bech32")], wallet=wallet)
-            upsert_address_meta(wallet=wallet, address=new_addr, is_change=False, source_tag="Non-KYC", memo="")
+            upsert_address_meta(wallet=wallet, address=new_addr, is_change=False, source_tag="Unknown", memo="")
             cls = classify_wallet_address(wallet, new_addr, get_address_meta_map(wallet))
             next_unused = {
                 "address": new_addr,
                 "is_change": False,
                 "derivation_index": cls.get("derivation_index"),
                 "hdkeypath": cls.get("hdkeypath", ""),
-                "source_tag": "Non-KYC",
+                "source_tag": "Unknown",
                 "memo": "",
                 "received_sats": 0,
                 "received_btc": 0.0,
@@ -1763,8 +1858,20 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
     if text.lower().startswith("ur:"):
         try:
             ur_res = URKeyPayloadDecoder().receive_part(text)
-            if ur_res.get("complete") and ur_res.get("decoded_text"):
-                text = str(ur_res["decoded_text"]).strip()
+            if not ur_res.get("complete") or not ur_res.get("decoded_text"):
+                return {
+                    "found": True,
+                    "raw_text": text,
+                    "valid": False,
+                    "key": "",
+                    "fingerprint": "",
+                    "derivation_path": "",
+                    "detected_script_type": None,
+                    "detected_label": None,
+                    "is_multisig": False,
+                    "warning": "다중 프레임 UR QR의 일부입니다. 'QR 스캔'(웹캠)으로 전체 프레임을 스캔하세요.",
+                }
+            text = str(ur_res["decoded_text"]).strip()
         except Exception as e:
             return {
                 "found": True,
@@ -1841,6 +1948,9 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
             key_match = re.search(r"([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]{60,})", text)
             if key_match:
                 key = key_match.group(1)
+            fp_match = re.search(r"\[([0-9a-fA-F]{8})(?:/|\])", text)
+            if fp_match and not fp:
+                fp = fp_match.group(1).lower()
 
     path = path.lstrip("m/").lstrip("/").replace("'", "h")
     detected_type = None
@@ -1905,18 +2015,54 @@ def _decode_qr_from_pil(img: Image.Image) -> Optional[str]:
     return None
 
 
-ur_qr_key_sessions: Dict[str, URKeyPayloadDecoder] = {}
+MAX_QR_UPLOAD_BYTES = 5 * 1024 * 1024
+_UR_SESSION_TTL_SEC = 600
+_UR_SESSIONS_LOCK = threading.Lock()
+ur_qr_key_sessions: Dict[str, Tuple[URKeyPayloadDecoder, float]] = {}
+
+
+def _get_or_create_ur_session(sessions: Dict[str, Any], sid: str, factory: Any) -> Any:
+    now = time.time()
+    with _UR_SESSIONS_LOCK:
+        expired = [k for k, (_dec, ts) in sessions.items() if (now - ts) > _UR_SESSION_TTL_SEC]
+        for k in expired:
+            sessions.pop(k, None)
+        entry = sessions.get(sid)
+        if entry is None:
+            dec = factory()
+            sessions[sid] = (dec, now)
+            return dec
+        dec, _ts = entry
+        sessions[sid] = (dec, now)
+        return dec
+
+
+def _pop_ur_session(sessions: Dict[str, Any], sid: str) -> None:
+    with _UR_SESSIONS_LOCK:
+        sessions.pop(sid, None)
+
+
+def _decode_base64_image(image_base64: str) -> Image.Image:
+    b64 = image_base64.strip()
+    if "," in b64:
+        b64 = b64.split(",", 1)[1]
+    if len(b64) > (MAX_QR_UPLOAD_BYTES * 4 // 3 + 64):
+        raise HTTPException(status_code=413, detail="이미지 크기가 5MB 제한을 초과했습니다.")
+    try:
+        raw = base64.b64decode(b64)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"이미지 디코딩 실패: {e}")
+    if len(raw) > MAX_QR_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="이미지 크기가 5MB 제한을 초과했습니다.")
+    try:
+        return Image.open(io.BytesIO(raw))
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"이미지 디코딩 실패: {e}")
 
 
 @app.post("/api/qr/decode-base64")
 def api_decode_qr_base64(req: DecodeQrBase64Request):
-    b64 = req.image_base64.strip()
-    if "," in b64:
-        b64 = b64.split(",", 1)[1]
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(b64)))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"이미지 디코딩 실패: {e}")
+    img = _decode_base64_image(req.image_base64)
     text = _decode_qr_from_pil(img)
     if not text:
         return {"found": False}
@@ -1924,20 +2070,16 @@ def api_decode_qr_base64(req: DecodeQrBase64Request):
     clean = text.strip()
     if clean.lower().startswith("ur:"):
         sid = req.session_id or "qr_default"
-        if len(ur_qr_key_sessions) > 40:
-            ur_qr_key_sessions.clear()
-        dec = ur_qr_key_sessions.get(sid)
-        if dec is None:
-            dec = URKeyPayloadDecoder()
-            ur_qr_key_sessions[sid] = dec
+        dec = _get_or_create_ur_session(ur_qr_key_sessions, sid, URKeyPayloadDecoder)
         try:
-            ur_res = dec.receive_part(clean)
+            with _UR_SESSIONS_LOCK:
+                ur_res = dec.receive_part(clean)
         except Exception as e:
-            ur_qr_key_sessions.pop(sid, None)
+            _pop_ur_session(ur_qr_key_sessions, sid)
             raise HTTPException(status_code=400, detail=f"UR QR 디코딩 오류: {e}")
         if not ur_res["complete"]:
             return {"found": True, "is_ur": True, **ur_res}
-        ur_qr_key_sessions.pop(sid, None)
+        _pop_ur_session(ur_qr_key_sessions, sid)
         parsed = parse_hw_xpub_payload(str(ur_res["decoded_text"] or ""))
         parsed["is_ur"] = True
         parsed["complete"] = True
@@ -1951,7 +2093,9 @@ def api_decode_qr_base64(req: DecodeQrBase64Request):
 
 @app.post("/api/qr/decode-file")
 async def api_decode_qr_file(file: UploadFile = File(...)):
-    raw = await file.read()
+    raw = await file.read(MAX_QR_UPLOAD_BYTES + 1)
+    if len(raw) > MAX_QR_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="업로드된 이미지 크기가 5MB 제한을 초과했습니다.")
     try:
         img = Image.open(io.BytesIO(raw))
     except Exception as e:
@@ -2189,7 +2333,10 @@ def api_create_psbt(wallet: str, req: CreatePsbtRequest):
         "change_type": meta.get("address_type", "bech32"),
         "includeWatching": True,
         "fee_rate": max(1.0, float(req.fee_rate_sat_vb)),
+        "replaceable": True,
     }
+    if req.selected_outpoints or req.send_max:
+        options_arg["add_inputs"] = False
     if req.send_max:
         options_arg["subtractFeeFromOutputs"] = [0]
 
@@ -2269,6 +2416,11 @@ def api_reshape_utxos(wallet: str, req: ReshapeUtxosRequest):
     addr_type = meta.get("address_type", "bech32")
     fee_rate = max(1.0, float(req.fee_rate_sat_vb))
     input_vb = 58 if addr_type == "bech32m" else (91 if addr_type == "p2sh-segwit" else (148 if addr_type == "legacy" else 68))
+    if meta.get("is_multisig"):
+        input_vb = max(
+            input_vb,
+            50 + int(meta.get("m_required") or 2) * 20 + int(meta.get("n_total") or 3) * 10,
+        )
 
     # Determine output amounts
     if req.mode == "consolidate":
@@ -2312,6 +2464,8 @@ def api_reshape_utxos(wallet: str, req: ReshapeUtxosRequest):
         "change_type": addr_type,
         "includeWatching": True,
         "fee_rate": fee_rate,
+        "add_inputs": False,
+        "replaceable": True,
     }
     if subtract_all:
         options_arg["subtractFeeFromOutputs"] = [0]
@@ -2362,11 +2516,18 @@ def _build_psbt_response(
     decoded = rpc_client.call("decodepsbt", [psbt_b64])
     tx_part = decoded.get("tx", {})
     vsize = tx_part.get("vsize") or tx_part.get("size") or 1
+    try:
+        analyzed = rpc_client.call("analyzepsbt", [psbt_b64]) or {}
+        if analyzed.get("estimated_vsize"):
+            vsize = int(analyzed["estimated_vsize"])
+    except Exception:
+        pass
 
+    decoded_inputs = decoded.get("inputs") or []
     used_inputs = []
     used_tags = set()
     has_mixed_input = False
-    for vin in tx_part.get("vin", []):
+    for idx, vin in enumerate(tx_part.get("vin", [])):
         op = f"{vin['txid']}:{vin['vout']}"
         u = live_by_op.get(op, {})
         um = utxo_meta_map.get(op, {})
@@ -2376,11 +2537,20 @@ def _build_psbt_response(
             tag = "Mixed"
         if tag not in ("Unknown", "Mixed"):
             used_tags.add(tag)
+        if u and "amount" in u:
+            in_sats = sats_from_btc(u.get("amount", 0.0))
+        else:
+            psbt_in = decoded_inputs[idx] if idx < len(decoded_inputs) and isinstance(decoded_inputs[idx], dict) else {}
+            w_utxo = psbt_in.get("witness_utxo") or {}
+            if w_utxo.get("amount") is not None:
+                in_sats = sats_from_btc(w_utxo["amount"])
+            else:
+                in_sats = int(um.get("amount_sats") or 0)
         used_inputs.append(
             {
                 "outpoint": op,
                 "address": u.get("address", um.get("address", "")),
-                "sats": sats_from_btc(u.get("amount", 0.0)),
+                "sats": in_sats,
                 "source_tag": tag,
                 "memo": um.get("memo", ""),
             }
@@ -2619,8 +2789,11 @@ def api_bump_fee_psbt(wallet: str, req: BumpFeeRequest):
     except BitcoinRPCError as e:
         raise HTTPException(status_code=404, detail=f"트랜잭션을 찾을 수 없습니다: {e}")
 
-    if int(tx_info.get("confirmations", 0)) > 0:
+    confs = int(tx_info.get("confirmations", 0))
+    if confs > 0:
         raise HTTPException(status_code=400, detail="이미 블록에 확정된 트랜잭션은 RBF 수수료 인상이 불가능합니다.")
+    if confs < 0:
+        raise HTTPException(status_code=400, detail="충돌(Conflicted) 상태인 트랜잭션은 RBF 수수료 인상이 불가능합니다.")
 
     fee_rate = max(1.0, float(req.fee_rate_sat_vb))
     try:
@@ -2663,7 +2836,7 @@ def api_bump_fee_psbt(wallet: str, req: BumpFeeRequest):
     return res
 
 
-ur_decoder_sessions: Dict[str, URPsbtDecoder] = {}
+ur_decoder_sessions: Dict[str, Tuple[URPsbtDecoder, float]] = {}
 
 
 @app.post("/api/psbt/ur-encode")
@@ -2691,13 +2864,7 @@ def api_ur_encode_psbt(req: UrEncodePsbtRequest):
 
 @app.post("/api/psbt/ur-decode-step")
 def api_ur_decode_step(req: UrDecodeStepRequest):
-    b64 = req.image_base64.strip()
-    if "," in b64:
-        b64 = b64.split(",", 1)[1]
-    try:
-        img = Image.open(io.BytesIO(base64.b64decode(b64)))
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"이미지 디코딩 실패: {e}")
+    img = _decode_base64_image(req.image_base64)
 
     text = _decode_qr_from_pil(img)
     if not text:
@@ -2705,21 +2872,17 @@ def api_ur_decode_step(req: UrDecodeStepRequest):
 
     clean = text.strip()
     if clean.lower().startswith("ur:"):
-        if len(ur_decoder_sessions) > 40:
-            ur_decoder_sessions.clear()
-        dec = ur_decoder_sessions.get(req.session_id)
-        if dec is None:
-            dec = URPsbtDecoder()
-            ur_decoder_sessions[req.session_id] = dec
+        sid = req.session_id or "psbt_default"
+        dec = _get_or_create_ur_session(ur_decoder_sessions, sid, URPsbtDecoder)
         try:
-            res = dec.receive_part(clean)
+            with _UR_SESSIONS_LOCK:
+                res = dec.receive_part(clean)
         except Exception as e:
             print(f"[ur-decode-step] error: {e} | text={clean[:80]}")
-            if dec.decoder.is_failure() or any(k in str(e) for k in ("mismatch", "CRC", "지원하지 않는", "유효한 PSBT")):
-                ur_decoder_sessions.pop(req.session_id, None)
+            _pop_ur_session(ur_decoder_sessions, sid)
             raise HTTPException(status_code=400, detail=f"UR QR 디코딩 오류: {e}")
         if res["complete"]:
-            ur_decoder_sessions.pop(req.session_id, None)
+            _pop_ur_session(ur_decoder_sessions, sid)
         return {"found": True, "is_ur": True, **res}
 
     return {

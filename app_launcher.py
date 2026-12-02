@@ -7,10 +7,9 @@ import threading
 import time
 import urllib.request
 import webbrowser
+from typing import Optional
 
 import uvicorn
-
-from backend.main import app
 
 
 HOST = "127.0.0.1"
@@ -24,11 +23,14 @@ def _is_port_open(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def _wait_ready(timeout_sec: float = 12.0) -> bool:
+def _wait_ready(timeout_sec: float = 12.0, server_thread: Optional[threading.Thread] = None) -> bool:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.time() + timeout_sec
     while time.time() < deadline:
+        if server_thread is not None and not server_thread.is_alive():
+            return False
         try:
-            with urllib.request.urlopen(f"{URL}/", timeout=1.0) as r:
+            with opener.open(f"{URL}/", timeout=1.0) as r:
                 if r.status == 200:
                     return True
         except Exception:
@@ -96,18 +98,24 @@ def main():
                     break
                 cur = nxt
 
+    from backend.main import app
+
     server = None
+    server_thread = None
     if not _is_port_open(HOST, PORT):
         config = uvicorn.Config(app, host=HOST, port=PORT, log_level="warning", log_config=None)
         server = uvicorn.Server(config)
-        t = threading.Thread(target=server.run, daemon=True)
-        t.start()
-        _wait_ready(12.0)
+        server_thread = threading.Thread(target=server.run, daemon=True)
+        server_thread.start()
+        if not _wait_ready(12.0, server_thread):
+            server.should_exit = True
+            server_thread.join(timeout=5.0)
+            return
 
     browser_bin = _find_app_browser()
     if browser_bin:
         profile_dir = os.path.join(os.path.expanduser("~"), ".cache", "brc-wallet-app")
-        os.makedirs(profile_dir, exist_ok=True)
+        os.makedirs(profile_dir, mode=0o700, exist_ok=True)
         cmd = [
             browser_bin,
             f"--app={URL}",
@@ -129,7 +137,8 @@ def main():
 
     if server is not None:
         server.should_exit = True
-        time.sleep(0.3)
+        if server_thread is not None:
+            server_thread.join(timeout=5.0)
 
 
 if __name__ == "__main__":

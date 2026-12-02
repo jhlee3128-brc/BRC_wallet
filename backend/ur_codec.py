@@ -53,6 +53,25 @@ def _parse_keypath(path_str: str, source_fp: Optional[bytes] = None) -> Keypath:
     return Keypath(comps, source_fp, len(comps) if comps else None)
 
 
+def _parse_child_keypath(child_str: str) -> Optional[Keypath]:
+    parts = [p for p in (child_str or "").strip("/").split("/") if p]
+    if not parts:
+        return None
+    comps: List[PathComponent] = []
+    for part in parts:
+        if part == "*":
+            comps.append(PathComponent(None, False))
+        elif part == "*'" or part == "*h" or part == "*H":
+            comps.append(PathComponent(None, True))
+        else:
+            hardened = part.endswith(("h", "H", "'"))
+            num_str = part[:-1] if hardened else part
+            if not num_str.isdigit():
+                return None
+            comps.append(PathComponent(int(num_str), hardened))
+    return Keypath(comps, None, None) if comps else None
+
+
 def _descriptor_key_to_hdkey(key_expr: str) -> Tuple[HDKey, Optional[bytes]]:
     s = key_expr.strip()
     fp_bytes: Optional[bytes] = None
@@ -76,6 +95,7 @@ def _descriptor_key_to_hdkey(key_expr: str) -> Tuple[HDKey, Optional[bytes]]:
     key_bytes = raw[45:78]
 
     origin = _parse_keypath(origin_path, fp_bytes) if (fp_bytes or origin_path) else Keypath([], None, 0)
+    children = _parse_child_keypath(child_path) if child_path else None
     hd = HDKey(
         {
             "master": False,
@@ -83,7 +103,7 @@ def _descriptor_key_to_hdkey(key_expr: str) -> Tuple[HDKey, Optional[bytes]]:
             "chain_code": chain_code,
             "use_info": CoinInfo(0, 0),
             "origin": origin,
-            "children": None,
+            "children": children,
             "parent_fingerprint": parent_fp,
         }
     )
@@ -212,26 +232,36 @@ class URPsbtDecoder:
                 "psbt_base64": base64.b64encode(self.result_psbt_bytes).decode("ascii"),
             }
 
-        self.decoder.receive_part(ur_text.strip())
+        try:
+            accepted = self.decoder.receive_part(ur_text.strip())
+        except Exception as e:
+            raise ValueError(f"UR 디코딩 오류: {e}") from e
         if self.decoder.is_failure():
             err = self.decoder.result_error() or "UR 스트림 디코딩 실패"
             raise ValueError(f"UR 디코딩 실패 ({err})")
+        if not accepted and not self.decoder.is_complete() and not self.decoder.received_part_indexes():
+            raise ValueError("유효하지 않은 UR 페이로드입니다.")
 
         if self.decoder.is_complete():
-            msg = self.decoder.result_message()
-            if msg is None:
-                raise ValueError("UR 디코딩 결과가 비어 있습니다.")
-            ur_type = (msg.type or "").lower()
-            if ur_type in ("crypto-psbt", "psbt"):
-                raw_bytes = urtypes.PSBT.from_cbor(msg.cbor).data
-            elif ur_type == "bytes":
-                raw_bytes = urtypes.Bytes.from_cbor(msg.cbor).data
-                if not raw_bytes.startswith(b"psbt\xff"):
-                    txt = raw_bytes.decode("ascii", errors="ignore").strip()
-                    if txt:
-                        raw_bytes = base64.b64decode(txt)
-            else:
-                raise ValueError(f"지원하지 않는 PSBT UR 타입입니다: {msg.type}")
+            try:
+                msg = self.decoder.result_message()
+                if msg is None:
+                    raise ValueError("UR 디코딩 결과가 비어 있습니다.")
+                ur_type = (msg.type or "").lower()
+                if ur_type in ("crypto-psbt", "psbt"):
+                    raw_bytes = urtypes.PSBT.from_cbor(msg.cbor).data
+                elif ur_type == "bytes":
+                    raw_bytes = urtypes.Bytes.from_cbor(msg.cbor).data
+                    if not raw_bytes.startswith(b"psbt\xff"):
+                        txt = raw_bytes.decode("ascii", errors="ignore").strip()
+                        if txt:
+                            raw_bytes = base64.b64decode(txt)
+                else:
+                    raise ValueError(f"지원하지 않는 PSBT UR 타입입니다: {msg.type}")
+            except ValueError:
+                raise
+            except Exception as e:
+                raise ValueError(f"UR PSBT 파싱 오류: {e}") from e
 
             if not raw_bytes.startswith(b"psbt\xff"):
                 raise ValueError("디코딩된 UR 데이터가 유효한 PSBT 형식이 아닙니다.")
@@ -278,7 +308,14 @@ def _extract_text_from_ur_message(msg: UR) -> str:
         if not chosen and descs:
             chosen = descs[0]
         if acct.master_fingerprint and chosen and "[" not in chosen:
-            return f"[{acct.master_fingerprint.hex()}] {chosen}"
+            fp_hex = acct.master_fingerprint.hex()
+            chosen_with_fp = re.sub(
+                r"([xyYzZtuv]pub[1-9A-HJ-NP-Za-km-z]+)",
+                rf"[{fp_hex}]\1",
+                chosen,
+                count=1,
+            )
+            return chosen_with_fp if "[" in chosen_with_fp else f"[{fp_hex}]{chosen}"
         return chosen
     if ur_type == "bytes":
         raw = urtypes.Bytes.from_cbor(msg.cbor).data
@@ -304,16 +341,26 @@ class URKeyPayloadDecoder:
                 "decoded_text": self.result_text,
             }
 
-        self.decoder.receive_part(ur_text.strip())
+        try:
+            accepted = self.decoder.receive_part(ur_text.strip())
+        except Exception as e:
+            raise ValueError(f"UR 디코딩 오류: {e}") from e
         if self.decoder.is_failure():
             err = self.decoder.result_error() or "UR 스트림 디코딩 실패"
             raise ValueError(f"UR 디코딩 실패 ({err})")
+        if not accepted and not self.decoder.is_complete() and not self.decoder.received_part_indexes():
+            raise ValueError("유효하지 않은 UR 페이로드입니다.")
 
         if self.decoder.is_complete():
-            msg = self.decoder.result_message()
-            if msg is None:
-                raise ValueError("UR 디코딩 결과가 비어 있습니다.")
-            self.result_text = _extract_text_from_ur_message(msg)
+            try:
+                msg = self.decoder.result_message()
+                if msg is None:
+                    raise ValueError("UR 디코딩 결과가 비어 있습니다.")
+                self.result_text = _extract_text_from_ur_message(msg)
+            except ValueError:
+                raise
+            except Exception as e:
+                raise ValueError(f"UR 키 페이로드 파싱 오류: {e}") from e
             total = self.decoder.expected_part_count() or 1
             return {
                 "complete": True,

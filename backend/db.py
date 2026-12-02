@@ -80,7 +80,19 @@ def _flush_encrypted_db():
         tmp_path = DB_PATH + ".tmp"
         with open(tmp_path, "wb") as f:
             f.write(ENC_MAGIC + _VAULT_SALT + nonce + ct)
-        os.replace(tmp_path, DB_PATH)
+            f.flush()
+            os.fsync(f.fileno())
+        last_err = None
+        for attempt in range(5):
+            try:
+                os.replace(tmp_path, DB_PATH)
+                last_err = None
+                break
+            except PermissionError as e:
+                last_err = e
+                time.sleep(0.05 * (attempt + 1))
+        if last_err is not None:
+            raise last_err
         for suffix in ("-wal", "-shm", "-journal"):
             p = DB_PATH + suffix
             if os.path.exists(p):
@@ -130,13 +142,19 @@ def unlock_or_setup_vault(password: str) -> bool:
             conn = sqlite3.connect(":memory:", check_same_thread=False)
             conn.row_factory = sqlite3.Row
             if os.path.isfile(DB_PATH):
+                src = None
                 try:
                     src = sqlite3.connect(DB_PATH)
                     src.backup(conn)
-                    src.close()
                     conn.deserialize(_normalize_sqlite_bytes(conn.serialize()))
-                except Exception:
-                    pass
+                except Exception as e:
+                    raise ValueError(f"기존 데이터베이스 마이그레이션 실패: {e}") from e
+                finally:
+                    if src is not None:
+                        try:
+                            src.close()
+                        except Exception:
+                            pass
             if _MEM_CONN is not None:
                 try:
                     _MEM_CONN.close()
@@ -184,20 +202,32 @@ def change_vault_password(current_password: str, new_password: str) -> bool:
         return True
 
 
+_DB_TX_DEPTH = 0
+_DB_TX_BEFORE = 0
+
+
 @contextmanager
 def get_db():
+    global _DB_TX_DEPTH, _DB_TX_BEFORE
     with _DB_LOCK:
         if _MEM_CONN is None:
             raise RuntimeError("VAULT_LOCKED")
-        before = _MEM_CONN.total_changes
+        is_outer = _DB_TX_DEPTH == 0
+        if is_outer:
+            _DB_TX_BEFORE = _MEM_CONN.total_changes
+        _DB_TX_DEPTH += 1
         try:
             yield _MEM_CONN
-            _MEM_CONN.commit()
-            if _MEM_CONN.total_changes > before:
-                _flush_encrypted_db()
+            if is_outer:
+                _MEM_CONN.commit()
+                if _MEM_CONN.total_changes > _DB_TX_BEFORE:
+                    _flush_encrypted_db()
         except Exception:
-            _MEM_CONN.rollback()
+            if is_outer:
+                _MEM_CONN.rollback()
             raise
+        finally:
+            _DB_TX_DEPTH -= 1
 
 
 def init_db():
@@ -345,12 +375,13 @@ def save_wallet_order(ordered_names: List[str]):
 
 
 def mark_wallet_deleted(name: str):
+    escaped = name.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
     with get_db() as conn:
         conn.execute("DELETE FROM wallets WHERE name = ? OR deleted = 1", (name,))
         conn.execute("DELETE FROM address_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM utxo_meta WHERE wallet = ?", (name,))
         conn.execute("DELETE FROM tx_meta WHERE wallet = ?", (name,))
-        conn.execute("DELETE FROM tx_cache WHERE cache_key LIKE ?", (f"%:{name}:%",))
+        conn.execute("DELETE FROM tx_cache WHERE cache_key LIKE ? ESCAPE '\\'", (f"%:{escaped}:%",))
 
 
 def upsert_address_meta(
@@ -569,229 +600,232 @@ def set_cache(cache_key: str, data: Any):
 def sync_and_propagate_labels(wallet: str, decoded_txs: Dict[str, Dict[str, Any]], live_utxos: List[Dict[str, Any]]):
     """
     1. Syncs pre-assigned address_meta tags/memos to newly arrived UTXOs or outputs.
-    2. Propagates KYC / Non-KYC / P2P / Mining tags across the transaction DAG (vin -> vout).
+    2. Propagates KYC / Non-KYC / P2P / Mining / Mixed tags across the transaction DAG (vin -> vout).
     3. Flags conflicting input tags (e.g. KYC + Non-KYC) as 'Mixed' (is_mixed=1) on resulting outputs.
     """
-    addr_map = get_address_meta_map(wallet)
-    utxo_map = get_utxo_meta_map(wallet)
-    tx_map = get_tx_meta_map(wallet)
+    with get_db():
+        addr_map = get_address_meta_map(wallet)
+        utxo_map = get_utxo_meta_map(wallet)
+        tx_map = get_tx_meta_map(wallet)
 
-    # Step 1: Ensure all live UTXOs exist in utxo_meta and inherit pre-assigned address tags
-    for u in live_utxos:
-        outpoint = f"{u['txid']}:{u['vout']}"
-        addr = u.get("address", "")
-        sats = int(round(u.get("amount", 0) * 100_000_000))
-        addr_info = addr_map.get(addr, {})
-        pre_tag = addr_info.get("source_tag", "Unknown")
-        pre_memo = addr_info.get("memo", "")
+        # Step 1: Ensure all live UTXOs exist in utxo_meta and inherit pre-assigned address tags
+        for u in live_utxos:
+            outpoint = f"{u['txid']}:{u['vout']}"
+            addr = u.get("address", "")
+            sats = int(round(u.get("amount", 0) * 100_000_000))
+            addr_info = addr_map.get(addr, {})
+            pre_tag = addr_info.get("source_tag", "Unknown")
+            pre_memo = addr_info.get("memo", "")
 
-        cur = utxo_map.get(outpoint)
-        if not cur:
-            tag = pre_tag if pre_tag != "Unknown" else "Unknown"
-            inh = f"addr:{addr[:10]}" if pre_tag != "Unknown" else ""
-            upsert_utxo_meta(
-                wallet=wallet,
-                outpoint=outpoint,
-                address=addr,
-                amount_sats=sats,
-                source_tag=tag,
-                explicit_tag=(pre_tag != "Unknown"),
-                inherited_from=inh,
-                is_mixed=(tag == "Mixed"),
-                memo=pre_memo,
-            )
-        else:
-            new_tag = cur["source_tag"]
-            inh = cur["inherited_from"]
-            if new_tag == "Unknown" and pre_tag != "Unknown":
-                new_tag = pre_tag
-                inh = f"addr:{addr[:10]}"
-            new_memo = cur["memo"] or pre_memo
-            if new_tag != cur["source_tag"] or new_memo != cur["memo"] or cur["amount_sats"] != sats:
+            cur = utxo_map.get(outpoint)
+            if not cur:
+                tag = pre_tag if pre_tag != "Unknown" else "Unknown"
+                inh = f"addr:{addr[:10]}" if pre_tag != "Unknown" else ""
                 upsert_utxo_meta(
                     wallet=wallet,
                     outpoint=outpoint,
                     address=addr,
                     amount_sats=sats,
-                    source_tag=new_tag,
+                    source_tag=tag,
+                    explicit_tag=(pre_tag != "Unknown"),
                     inherited_from=inh,
-                    is_mixed=(new_tag == "Mixed" or bool(cur["is_mixed"])),
-                    memo=new_memo,
+                    is_mixed=(tag == "Mixed"),
+                    memo=pre_memo,
                 )
-
-    utxo_map = get_utxo_meta_map(wallet)
-
-    # Step 2: Also seed outputs of all decoded_txs that match pre-tagged addresses
-    for txid, tx in decoded_txs.items():
-        for vout in tx.get("vout", []):
-            n = vout.get("n")
-            outpoint = f"{txid}:{n}"
-            spk = vout.get("scriptPubKey", {})
-            addr = spk.get("address") or (spk.get("addresses") or [""])[0]
-            sats = int(round(vout.get("value", 0) * 100_000_000))
-            if addr and addr in addr_map:
-                pre_tag = addr_map[addr].get("source_tag", "Unknown")
-                pre_memo = addr_map[addr].get("memo", "")
-                cur = utxo_map.get(outpoint)
-                if not cur and pre_tag != "Unknown":
+            else:
+                new_tag = cur["source_tag"]
+                inh = cur["inherited_from"]
+                if new_tag == "Unknown" and pre_tag != "Unknown":
+                    new_tag = pre_tag
+                    inh = f"addr:{addr[:10]}"
+                new_memo = cur["memo"] or pre_memo
+                if new_tag != cur["source_tag"] or new_memo != cur["memo"] or cur["amount_sats"] != sats:
                     upsert_utxo_meta(
                         wallet=wallet,
                         outpoint=outpoint,
                         address=addr,
                         amount_sats=sats,
-                        source_tag=pre_tag,
-                        explicit_tag=True,
-                        inherited_from=f"addr:{addr[:10]}",
-                        is_mixed=(pre_tag == "Mixed"),
-                        memo=pre_memo,
+                        source_tag=new_tag,
+                        inherited_from=inh,
+                        is_mixed=(new_tag == "Mixed" or bool(cur["is_mixed"])),
+                        memo=new_memo,
                     )
 
-    utxo_map = get_utxo_meta_map(wallet)
-    tx_map = get_tx_meta_map(wallet)
+        utxo_map = get_utxo_meta_map(wallet)
 
-    # Step 3: Iterative topological propagation across decoded_txs
-    # Sort transactions chronologically if blocktime/time available
-    sorted_txids = sorted(
-        decoded_txs.keys(),
-        key=lambda tid: decoded_txs[tid].get("time") or decoded_txs[tid].get("blocktime") or 0,
-    )
+        # Step 2: Also seed outputs of all decoded_txs that match pre-tagged addresses
+        for txid, tx in decoded_txs.items():
+            for vout in tx.get("vout", []):
+                n = vout.get("n")
+                outpoint = f"{txid}:{n}"
+                spk = vout.get("scriptPubKey", {})
+                addr = spk.get("address") or (spk.get("addresses") or [""])[0]
+                sats = int(round(vout.get("value", 0) * 100_000_000))
+                if addr and addr in addr_map:
+                    pre_tag = addr_map[addr].get("source_tag", "Unknown")
+                    pre_memo = addr_map[addr].get("memo", "")
+                    cur = utxo_map.get(outpoint)
+                    if not cur and pre_tag != "Unknown":
+                        upsert_utxo_meta(
+                            wallet=wallet,
+                            outpoint=outpoint,
+                            address=addr,
+                            amount_sats=sats,
+                            source_tag=pre_tag,
+                            explicit_tag=True,
+                            inherited_from=f"addr:{addr[:10]}",
+                            is_mixed=(pre_tag == "Mixed"),
+                            memo=pre_memo,
+                        )
 
-    for _ in range(4):
-        changed = False
-        for txid in sorted_txids:
-            tx = decoded_txs[txid]
-            tx_m = tx_map.get(txid, {})
-            tx_explicit_tag = tx_m.get("source_tag", "Unknown") if tx_m.get("explicit_tag") else "Unknown"
+        utxo_map = get_utxo_meta_map(wallet)
+        tx_map = get_tx_meta_map(wallet)
 
-            input_tags = set()
-            input_sources = []
-            has_mixed_input = False
+        # Step 3: Iterative topological propagation across decoded_txs
+        sorted_txids = sorted(
+            decoded_txs.keys(),
+            key=lambda tid: decoded_txs[tid].get("time") or decoded_txs[tid].get("blocktime") or 0,
+        )
 
-            for vin in tx.get("vin", []):
-                p_txid = vin.get("txid")
-                p_vout = vin.get("vout")
-                if not p_txid or p_vout is None:
-                    continue
-                p_outpoint = f"{p_txid}:{p_vout}"
-                p_meta = utxo_map.get(p_outpoint)
-                if p_meta:
-                    ptag = p_meta.get("source_tag", "Unknown")
-                    if p_meta.get("is_mixed") or ptag == "Mixed":
-                        has_mixed_input = True
-                        input_tags.add("Mixed")
-                        input_sources.append(f"{p_txid[:8]}:{p_vout}(Mixed)")
-                    elif ptag and ptag != "Unknown":
-                        input_tags.add(ptag)
-                        input_sources.append(f"{p_txid[:8]}:{p_vout}({ptag})")
-                else:
-                    # Fallback to parent transaction tag if parent output wasn't tracked
-                    ptx_meta = tx_map.get(p_txid)
-                    if ptx_meta:
-                        ptag = ptx_meta.get("source_tag", "Unknown")
-                        if ptx_meta.get("is_mixed") or ptag == "Mixed":
+        max_passes = max(4, len(sorted_txids) + 1)
+        for _ in range(max_passes):
+            changed = False
+            for txid in sorted_txids:
+                tx = decoded_txs[txid]
+                tx_m = tx_map.get(txid, {})
+                tx_explicit_tag = tx_m.get("source_tag", "Unknown") if tx_m.get("explicit_tag") else "Unknown"
+
+                input_tags = set()
+                input_sources = []
+                has_mixed_input = False
+
+                for vin in tx.get("vin", []):
+                    if "coinbase" in vin or vin.get("coinbase"):
+                        input_tags.add("Mining")
+                        input_sources.append("coinbase(Mining)")
+                        continue
+                    p_txid = vin.get("txid")
+                    p_vout = vin.get("vout")
+                    if not p_txid or p_vout is None:
+                        continue
+                    p_outpoint = f"{p_txid}:{p_vout}"
+                    p_meta = utxo_map.get(p_outpoint)
+                    if p_meta:
+                        ptag = p_meta.get("source_tag", "Unknown")
+                        if p_meta.get("is_mixed") or ptag == "Mixed":
                             has_mixed_input = True
                             input_tags.add("Mixed")
-                            input_sources.append(f"{p_txid[:8]}(Mixed)")
+                            input_sources.append(f"{p_txid[:8]}:{p_vout}(Mixed)")
                         elif ptag and ptag != "Unknown":
                             input_tags.add(ptag)
-                            input_sources.append(f"{p_txid[:8]}({ptag})")
+                            input_sources.append(f"{p_txid[:8]}:{p_vout}({ptag})")
+                    else:
+                        ptx_meta = tx_map.get(p_txid)
+                        if ptx_meta:
+                            ptag = ptx_meta.get("source_tag", "Unknown")
+                            if ptx_meta.get("is_mixed") or ptag == "Mixed":
+                                has_mixed_input = True
+                                input_tags.add("Mixed")
+                                input_sources.append(f"{p_txid[:8]}(Mixed)")
+                            elif ptag and ptag != "Unknown":
+                                input_tags.add(ptag)
+                                input_sources.append(f"{p_txid[:8]}({ptag})")
 
-            concrete_tags = {t for t in input_tags if t not in ("Unknown", "Mixed")}
-            derived_mixed = has_mixed_input or (len(concrete_tags) > 1)
-            derived_tag = "Unknown"
-            if derived_mixed:
-                derived_tag = "Mixed"
-            elif len(concrete_tags) == 1:
-                derived_tag = next(iter(concrete_tags))
-            elif tx_explicit_tag != "Unknown":
-                derived_tag = tx_explicit_tag
-                derived_mixed = (tx_explicit_tag == "Mixed")
-            elif tx_m.get("source_tag", "Unknown") != "Unknown":
-                derived_tag = tx_m["source_tag"]
-                derived_mixed = (derived_tag == "Mixed" or bool(tx_m.get("is_mixed")))
+                concrete_tags = {t for t in input_tags if t not in ("Unknown", "Mixed")}
+                derived_mixed = has_mixed_input or (len(concrete_tags) > 1)
+                derived_tag = "Unknown"
+                if derived_mixed:
+                    derived_tag = "Mixed"
+                elif len(concrete_tags) == 1:
+                    derived_tag = next(iter(concrete_tags))
+                elif tx_explicit_tag != "Unknown":
+                    derived_tag = tx_explicit_tag
+                    derived_mixed = (tx_explicit_tag == "Mixed")
+                elif tx_m.get("source_tag", "Unknown") != "Unknown":
+                    derived_tag = tx_m["source_tag"]
+                    derived_mixed = (derived_tag == "Mixed" or bool(tx_m.get("is_mixed")))
 
-            # Update tx_meta if newly derived
-            if derived_tag != "Unknown":
-                cur_tx_tag = tx_m.get("source_tag", "Unknown")
-                cur_tx_mixed = bool(tx_m.get("is_mixed", 0))
-                if (not tx_m.get("explicit_tag") and cur_tx_tag != derived_tag) or (derived_mixed and not cur_tx_mixed):
+                if derived_tag != "Unknown":
+                    cur_tx_tag = tx_m.get("source_tag", "Unknown")
+                    cur_tx_mixed = bool(tx_m.get("is_mixed", 0))
                     final_tx_tag = "Mixed" if derived_mixed else derived_tag
-                    upsert_tx_meta(
-                        wallet=wallet,
-                        txid=txid,
-                        source_tag=final_tx_tag,
-                        is_mixed=derived_mixed,
-                    )
-                    tx_map[txid] = {
-                        **(tx_m or {}),
-                        "wallet": wallet,
-                        "txid": txid,
-                        "source_tag": final_tx_tag,
-                        "is_mixed": 1 if derived_mixed else 0,
-                    }
-                    changed = True
+                    if (
+                        (not tx_m.get("explicit_tag") and (cur_tx_tag != final_tx_tag or cur_tx_mixed != derived_mixed))
+                        or (derived_mixed and not cur_tx_mixed)
+                    ):
+                        upsert_tx_meta(
+                            wallet=wallet,
+                            txid=txid,
+                            source_tag=final_tx_tag,
+                            is_mixed=derived_mixed,
+                        )
+                        tx_map[txid] = {
+                            **(tx_m or {}),
+                            "wallet": wallet,
+                            "txid": txid,
+                            "source_tag": final_tx_tag,
+                            "is_mixed": 1 if derived_mixed else 0,
+                        }
+                        changed = True
 
-                # Propagate to outputs of this transaction
-                inh_label = ", ".join(input_sources[:3]) if input_sources else f"tx:{txid[:8]}"
-                for vout in tx.get("vout", []):
-                    n = vout.get("n")
-                    outpoint = f"{txid}:{n}"
-                    spk = vout.get("scriptPubKey", {})
-                    addr = spk.get("address") or (spk.get("addresses") or [""])[0]
-                    sats = int(round(vout.get("value", 0) * 100_000_000))
-                    cur_u = utxo_map.get(outpoint)
+                    inh_label = ", ".join(input_sources[:3]) if input_sources else f"tx:{txid[:8]}"
+                    for vout in tx.get("vout", []):
+                        n = vout.get("n")
+                        outpoint = f"{txid}:{n}"
+                        spk = vout.get("scriptPubKey", {})
+                        addr = spk.get("address") or (spk.get("addresses") or [""])[0]
+                        sats = int(round(vout.get("value", 0) * 100_000_000))
+                        cur_u = utxo_map.get(outpoint)
 
-                    # Propagate to any output known in utxo_meta or belonging to wallet addresses
-                    if cur_u is not None or (addr and addr in addr_map):
-                        cur_u_tag = cur_u.get("source_tag", "Unknown") if cur_u else "Unknown"
-                        cur_u_mixed = bool(cur_u.get("is_mixed", 0)) if cur_u else False
-                        cur_u_explicit = bool(cur_u.get("explicit_tag", 0)) if cur_u else False
+                        if cur_u is not None or (addr and addr in addr_map):
+                            cur_u_tag = cur_u.get("source_tag", "Unknown") if cur_u else "Unknown"
+                            cur_u_mixed = bool(cur_u.get("is_mixed", 0)) if cur_u else False
+                            cur_u_explicit = bool(cur_u.get("explicit_tag", 0)) if cur_u else False
 
-                        # Mixed contamination always overrides, or propagate if output has no explicit tag
-                        if derived_mixed and (cur_u_tag != "Mixed" or not cur_u_mixed):
-                            upsert_utxo_meta(
-                                wallet=wallet,
-                                outpoint=outpoint,
-                                address=addr,
-                                amount_sats=sats,
-                                source_tag="Mixed",
-                                inherited_from=inh_label,
-                                is_mixed=True,
-                            )
-                            utxo_map[outpoint] = {
-                                **(cur_u or {}),
-                                "wallet": wallet,
-                                "outpoint": outpoint,
-                                "address": addr,
-                                "amount_sats": sats,
-                                "source_tag": "Mixed",
-                                "inherited_from": inh_label,
-                                "is_mixed": 1,
-                            }
-                            changed = True
-                        elif not cur_u_explicit and cur_u_tag == "Unknown" and derived_tag != "Unknown":
-                            upsert_utxo_meta(
-                                wallet=wallet,
-                                outpoint=outpoint,
-                                address=addr,
-                                amount_sats=sats,
-                                source_tag=derived_tag,
-                                inherited_from=inh_label,
-                                is_mixed=False,
-                            )
-                            utxo_map[outpoint] = {
-                                **(cur_u or {}),
-                                "wallet": wallet,
-                                "outpoint": outpoint,
-                                "address": addr,
-                                "amount_sats": sats,
-                                "source_tag": derived_tag,
-                                "inherited_from": inh_label,
-                                "is_mixed": 0,
-                            }
-                            changed = True
-        if not changed:
-            break
+                            if derived_mixed and (cur_u_tag != "Mixed" or not cur_u_mixed):
+                                upsert_utxo_meta(
+                                    wallet=wallet,
+                                    outpoint=outpoint,
+                                    address=addr,
+                                    amount_sats=sats,
+                                    source_tag="Mixed",
+                                    inherited_from=inh_label,
+                                    is_mixed=True,
+                                )
+                                utxo_map[outpoint] = {
+                                    **(cur_u or {}),
+                                    "wallet": wallet,
+                                    "outpoint": outpoint,
+                                    "address": addr,
+                                    "amount_sats": sats,
+                                    "source_tag": "Mixed",
+                                    "inherited_from": inh_label,
+                                    "is_mixed": 1,
+                                }
+                                changed = True
+                            elif not derived_mixed and not cur_u_explicit and derived_tag != "Unknown" and (cur_u_tag != derived_tag or cur_u_mixed):
+                                upsert_utxo_meta(
+                                    wallet=wallet,
+                                    outpoint=outpoint,
+                                    address=addr,
+                                    amount_sats=sats,
+                                    source_tag=derived_tag,
+                                    inherited_from=inh_label,
+                                    is_mixed=False,
+                                )
+                                utxo_map[outpoint] = {
+                                    **(cur_u or {}),
+                                    "wallet": wallet,
+                                    "outpoint": outpoint,
+                                    "address": addr,
+                                    "amount_sats": sats,
+                                    "source_tag": derived_tag,
+                                    "inherited_from": inh_label,
+                                    "is_mixed": 0,
+                                }
+                                changed = True
+            if not changed:
+                break
 
 
 def get_app_setting(key: str, default: Optional[str] = None) -> Optional[str]:

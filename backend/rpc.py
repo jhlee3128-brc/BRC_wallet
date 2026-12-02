@@ -4,6 +4,8 @@ import os
 import re
 import socket
 import sys
+import threading
+import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 import requests
 from dotenv import load_dotenv
@@ -117,7 +119,10 @@ def base58_decode(s: str) -> bytes:
         if char not in ALPHABET:
             raise ValueError(f"유효하지 않은 Base58 문자입니다: {char}")
         num = num * 58 + ALPHABET.index(char)
-    raw = num.to_bytes(82, "big")
+    try:
+        raw = num.to_bytes(82, "big")
+    except OverflowError:
+        raise ValueError("확장 공개키 길이가 올바르지 않습니다.")
     payload, checksum = raw[:-4], raw[-4:]
     expected = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
     if checksum != expected:
@@ -158,13 +163,12 @@ def format_origin_and_key(xpub: str, fingerprint: str = "", derivation_path: str
         return xpub
     if fp and not re.fullmatch(r"[0-9a-f]{8}", fp):
         raise ValueError("마스터 핑거프린트는 8자리 16진수(예: 73c5da0a)여야 합니다.")
+    if path and not fp:
+        raise ValueError("파생 경로를 지정할 때는 8자리 마스터 핑거프린트가 필요합니다.")
     path = path.lstrip("m/").lstrip("/").replace("'", "h")
     if fp and path:
         return f"[{fp}/{path}]{xpub}"
-    elif fp:
-        return f"[{fp}]{xpub}"
-    else:
-        return f"[{path}]{xpub}"
+    return f"[{fp}]{xpub}"
 
 
 def infer_script_type_from_key(prefix: str, derivation_path: str = "", signer_count: int = 1) -> str:
@@ -180,7 +184,7 @@ def infer_script_type_from_key(prefix: str, derivation_path: str = "", signer_co
     if prefix == "Ypub":
         return "bip48_p2sh_p2wsh_multisig"
 
-    p = (derivation_path or "").strip().lower().replace("'", "h")
+    p = (derivation_path or "").strip().lower().replace("'", "h").rstrip("/")
     if "86h" in p:
         return "bip86_taproot"
     if "84h" in p:
@@ -189,8 +193,10 @@ def infer_script_type_from_key(prefix: str, derivation_path: str = "", signer_co
         return "bip49_nested_segwit"
     if "44h" in p:
         return "bip44_legacy"
+    if "45h" in p:
+        return "legacy_p2sh_multisig"
     if "48h" in p:
-        if "/1h" in p:
+        if p.endswith("/1h"):
             return "bip48_p2sh_p2wsh_multisig"
         return "bip48_p2wsh_multisig"
 
@@ -210,6 +216,29 @@ def extract_mfp_from_descriptors(descriptors: List[str]) -> str:
     return ", ".join(found)
 
 
+_NET_LOCK = threading.RLock()
+_NET_EPOCH = 1
+_VALID_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
+
+
+def get_network_epoch() -> int:
+    with _NET_LOCK:
+        return _NET_EPOCH
+
+
+def _validate_host_str(host: str, field_name: str, allow_empty: bool = False) -> str:
+    if "\r" in host or "\n" in host or "\x00" in host:
+        raise ValueError(f"{field_name}에 허용되지 않는 제어 문자가 포함되어 있습니다.")
+    cleaned = host.strip()
+    if not cleaned:
+        if allow_empty:
+            return ""
+        raise ValueError(f"{field_name}을(를) 입력하세요.")
+    if not _VALID_HOST_RE.fullmatch(cleaned):
+        raise ValueError(f"유효하지 않은 {field_name} 형식입니다: {cleaned}")
+    return cleaned
+
+
 class BitcoinRPCError(RuntimeError):
     def __init__(self, message: str, code: int = -1):
         super().__init__(message)
@@ -222,8 +251,26 @@ class BitcoinRPC:
         self.port = RPC_PORT
         self.user = RPC_USER
         self.password = RPC_PASS
-        self.session = requests.Session()
-        self.session.auth = (self.user, self.password)
+        self._local = threading.local()
+
+    def get_connection_params(self) -> Tuple[str, int, str, str, int]:
+        with _NET_LOCK:
+            return self.host, self.port, self.user, self.password, _NET_EPOCH
+
+    def _get_thread_session(self, key: Tuple[int, str, int]) -> requests.Session:
+        cur_key = getattr(self._local, "session_key", None)
+        cur_sess = getattr(self._local, "session", None)
+        if cur_sess is not None and cur_key == key:
+            return cur_sess
+        if cur_sess is not None:
+            try:
+                cur_sess.close()
+            except Exception:
+                pass
+        new_sess = requests.Session()
+        self._local.session = new_sess
+        self._local.session_key = key
+        return new_sess
 
     def call(
         self,
@@ -231,24 +278,39 @@ class BitcoinRPC:
         params: Optional[List[Any]] = None,
         wallet: Optional[str] = None,
         timeout: float = 25.0,
+        host_override: Optional[str] = None,
+        port_override: Optional[int] = None,
+        auth_override: Optional[Tuple[str, str]] = None,
     ) -> Any:
-        url = f"http://{self.host}:{self.port}/"
+        snap_host, snap_port, snap_user, snap_pass, snap_epoch = self.get_connection_params()
+        host = host_override if host_override is not None else snap_host
+        port = port_override if port_override is not None else snap_port
+        user, password = auth_override if auth_override is not None else (snap_user, snap_pass)
+
+        if not host:
+            raise BitcoinRPCError("노드 호스트가 설정되어 있지 않습니다.")
+
+        url = f"http://{host}:{port}/"
         if wallet:
-            url += f"wallet/{wallet}"
+            url += f"wallet/{urllib.parse.quote(wallet, safe='')}"
         payload = {
             "jsonrpc": "1.0",
             "id": "cyber_watchonly",
             "method": method,
             "params": params if params is not None else [],
         }
+        sess = self._get_thread_session((snap_epoch, host, port))
         try:
-            res = self.session.post(url, json=payload, timeout=timeout)
+            res = sess.post(url, json=payload, auth=(user, password), timeout=timeout)
         except requests.RequestException as e:
-            raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({self.host}:{self.port}): {e}")
+            raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({host}:{port}): {e}")
         try:
             data = res.json()
         except Exception:
-            res.raise_for_status()
+            try:
+                res.raise_for_status()
+            except requests.RequestException as e:
+                raise BitcoinRPCError(f"Bitcoin Core RPC HTTP 오류 ({host}:{port}): {e}")
             raise BitcoinRPCError("Bitcoin Core RPC 응답 파싱 실패")
         if data.get("error"):
             err = data["error"]
@@ -325,7 +387,24 @@ class ElectrsClient:
         self.host = NODE_HOST
         self.port = ELECTRS_PORT
 
-    def call(self, method: str, params: Optional[List[Any]] = None, timeout: float = 8.0) -> Any:
+    def get_connection_params(self) -> Tuple[str, int]:
+        with _NET_LOCK:
+            return self.host, self.port
+
+    def call(
+        self,
+        method: str,
+        params: Optional[List[Any]] = None,
+        timeout: float = 8.0,
+        host_override: Optional[str] = None,
+        port_override: Optional[int] = None,
+    ) -> Any:
+        snap_host, snap_port = self.get_connection_params()
+        host = host_override if host_override is not None else snap_host
+        port = port_override if port_override is not None else snap_port
+        if not host:
+            raise RuntimeError("Electrs 호스트가 설정되어 있지 않습니다.")
+
         payload = (
             json.dumps(
                 {
@@ -337,7 +416,7 @@ class ElectrsClient:
             )
             + "\n"
         )
-        with socket.create_connection((self.host, self.port), timeout=timeout) as sock:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
             sock.sendall(payload.encode("utf-8"))
             buf = b""
             while not buf.endswith(b"\n"):
@@ -345,25 +424,39 @@ class ElectrsClient:
                 if not chunk:
                     break
                 buf += chunk
+        if not buf.strip():
+            raise RuntimeError(f"Electrs 연결이 응답 없이 종료되었습니다 ({host}:{port})")
         line = buf.decode("utf-8", errors="replace").splitlines()[0]
         data = json.loads(line)
         if data.get("error"):
             raise RuntimeError(str(data["error"]))
         return data.get("result")
 
-    def get_status(self) -> Dict[str, Any]:
+    def get_status(
+        self,
+        host_override: Optional[str] = None,
+        port_override: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        snap_host, snap_port = self.get_connection_params()
+        host = host_override if host_override is not None else snap_host
+        port = port_override if port_override is not None else snap_port
         try:
-            header = self.call("blockchain.headers.subscribe", timeout=4.0)
+            header = self.call(
+                "blockchain.headers.subscribe",
+                timeout=4.0,
+                host_override=host,
+                port_override=port,
+            )
             return {
                 "connected": True,
                 "height": header.get("height", 0),
-                "host": f"{self.host}:{self.port}",
+                "host": f"{host}:{port}",
             }
         except Exception as e:
             return {
                 "connected": False,
                 "height": 0,
-                "host": f"{self.host}:{self.port}",
+                "host": f"{host}:{port}",
                 "error": str(e),
             }
 
@@ -427,11 +520,21 @@ class ElectrsClient:
             except Exception:
                 pass
 
-        # 3. Fallback to Electrs raw hex + Core decoderawtransaction
+        # 3. Fallback to Electrs verbose tx or raw hex + Core decoderawtransaction
+        try:
+            verbose_tx = self.call("blockchain.transaction.get", [txid, True], timeout=10.0)
+            if isinstance(verbose_tx, dict) and ("vout" in verbose_tx or "vin" in verbose_tx):
+                if int(verbose_tx.get("confirmations") or 0) >= 1:
+                    set_cache(ckey, verbose_tx)
+                return verbose_tx
+        except Exception:
+            pass
+
         raw_hex = self.call("blockchain.transaction.get", [txid], timeout=10.0)
         decoded = rpc.call("decoderawtransaction", [raw_hex])
-        decoded.setdefault("confirmations", 1)
-        set_cache(ckey, decoded)
+        decoded.setdefault("confirmations", 0)
+        if int(decoded.get("confirmations") or 0) >= 1:
+            set_cache(ckey, decoded)
         return decoded
 
 
@@ -440,60 +543,89 @@ electrs_client = ElectrsClient()
 
 
 def resolve_network_host(mode: Optional[str] = None) -> Tuple[str, str, str]:
-    chosen = (mode or get_app_setting("network_mode", "local") or "local").strip().lower()
-    if chosen not in ("local", "vpn"):
-        chosen = "local"
+    with _NET_LOCK:
+        chosen = (mode or get_app_setting("network_mode", "local") or "local").strip().lower()
+        if chosen not in ("local", "vpn"):
+            chosen = "local"
 
-    local_host = NODE_HOST_LOCAL or NODE_HOST
-    vpn_host = NODE_HOST_VPN or NODE_HOST
+        local_host = NODE_HOST_LOCAL or NODE_HOST
+        vpn_host = NODE_HOST_VPN
 
-    if chosen == "vpn":
-        return "vpn", "vpn", vpn_host
-    return "local", "local", local_host
+        if chosen == "vpn":
+            if mode is None and not vpn_host:
+                return "local", "local", local_host
+            return "vpn", "vpn", vpn_host
+        return "local", "local", local_host
+
+
+def get_network_snapshot() -> Dict[str, Any]:
+    with _NET_LOCK:
+        chosen, active, host = resolve_network_host(None)
+        has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
+        return {
+            "mode": chosen,
+            "active": active,
+            "host": host,
+            "local_host": NODE_HOST_LOCAL or NODE_HOST,
+            "vpn_host": NODE_HOST_VPN or "",
+            "rpc_port": RPC_PORT,
+            "electrs_port": ELECTRS_PORT,
+            "rpc_user": RPC_USER,
+            "rpc_pass": RPC_PASS,
+            "epoch": _NET_EPOCH,
+            "needs_setup": not has_pw,
+        }
 
 
 def apply_network_mode(mode: Optional[str] = None, persist: bool = False) -> Dict[str, Any]:
-    chosen, active, host = resolve_network_host(mode)
-    if persist:
-        set_app_setting("network_mode", chosen)
-    rpc_client.host = host
-    electrs_client.host = host
-    has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
-    return {
-        "mode": chosen,
-        "active": active,
-        "host": host,
-        "local_host": NODE_HOST_LOCAL or NODE_HOST,
-        "vpn_host": NODE_HOST_VPN or "",
-        "needs_setup": not has_pw,
-    }
+    global _NET_EPOCH
+    with _NET_LOCK:
+        chosen, active, host = resolve_network_host(mode)
+        if persist:
+            set_app_setting("network_mode", chosen)
+        if rpc_client.host != host or electrs_client.host != host or persist:
+            _NET_EPOCH += 1
+        rpc_client.host = host
+        electrs_client.host = host
+        has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
+        return {
+            "mode": chosen,
+            "active": active,
+            "host": host,
+            "local_host": NODE_HOST_LOCAL or NODE_HOST,
+            "vpn_host": NODE_HOST_VPN or "",
+            "epoch": _NET_EPOCH,
+            "needs_setup": not has_pw,
+        }
 
 
 def get_node_config() -> Dict[str, Any]:
-    has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
-    return {
-        "local_host": NODE_HOST_LOCAL or "umbrel.local",
-        "vpn_host": NODE_HOST_VPN or "",
-        "rpc_port": RPC_PORT,
-        "electrs_port": ELECTRS_PORT,
-        "rpc_user": RPC_USER,
-        "has_password": has_pw,
-        "needs_setup": not has_pw,
-    }
+    with _NET_LOCK:
+        has_pw = bool(RPC_PASS and RPC_PASS != "your_rpc_password_here")
+        return {
+            "local_host": NODE_HOST_LOCAL or "umbrel.local",
+            "vpn_host": NODE_HOST_VPN or "",
+            "rpc_port": RPC_PORT,
+            "electrs_port": ELECTRS_PORT,
+            "rpc_user": RPC_USER,
+            "has_password": has_pw,
+            "needs_setup": not has_pw,
+        }
 
 
 def _write_sanitized_env():
     env_path = os.path.join(_DATA_DIR, ".env") if getattr(sys, "frozen", False) else os.path.join(os.getcwd(), ".env")
-    env_lines = [
-        f"NODE_HOST={NODE_HOST}",
-        f"NODE_HOST_LOCAL={NODE_HOST_LOCAL}",
-        f"NODE_HOST_VPN={NODE_HOST_VPN}",
-        f"RPC_PORT={RPC_PORT}",
-        f"RPC_USER={RPC_USER}",
-        "RPC_PASS=",
-        f"ELECTRS_PORT={ELECTRS_PORT}",
-        f"DEFAULT_WALLET={DEFAULT_WALLET}",
-    ]
+    with _NET_LOCK:
+        env_lines = [
+            f"NODE_HOST={NODE_HOST}",
+            f"NODE_HOST_LOCAL={NODE_HOST_LOCAL}",
+            f"NODE_HOST_VPN={NODE_HOST_VPN}",
+            f"RPC_PORT={RPC_PORT}",
+            f"RPC_USER={RPC_USER}",
+            "RPC_PASS=",
+            f"ELECTRS_PORT={ELECTRS_PORT}",
+            f"DEFAULT_WALLET={DEFAULT_WALLET}",
+        ]
     try:
         with open(env_path, "w", encoding="utf-8") as f:
             f.write("\n".join(env_lines) + "\n")
@@ -502,43 +634,51 @@ def _write_sanitized_env():
 
 
 def sync_rpc_from_vault():
-    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS, _BOOT_ENV_RPC_PASS
+    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS, _BOOT_ENV_RPC_PASS, _NET_EPOCH
     if not is_vault_unlocked():
         return
 
-    vault_pw = get_app_setting("rpc_pass", "") or ""
-    if not vault_pw and _BOOT_ENV_RPC_PASS and _BOOT_ENV_RPC_PASS != "your_rpc_password_here":
-        vault_pw = _BOOT_ENV_RPC_PASS
-        set_app_setting("rpc_pass", vault_pw)
-        set_app_setting("node_host_local", NODE_HOST_LOCAL)
-        set_app_setting("node_host_vpn", NODE_HOST_VPN)
-        set_app_setting("rpc_port", str(RPC_PORT))
-        set_app_setting("electrs_port", str(ELECTRS_PORT))
-        set_app_setting("rpc_user", RPC_USER)
-        _BOOT_ENV_RPC_PASS = ""
-        _write_sanitized_env()
+    with _NET_LOCK:
+        vault_pw = get_app_setting("rpc_pass", "") or ""
+        if not vault_pw and _BOOT_ENV_RPC_PASS and _BOOT_ENV_RPC_PASS != "your_rpc_password_here":
+            vault_pw = _BOOT_ENV_RPC_PASS
+            set_app_setting("rpc_pass", vault_pw)
+            set_app_setting("node_host_local", NODE_HOST_LOCAL)
+            set_app_setting("node_host_vpn", NODE_HOST_VPN)
+            set_app_setting("rpc_port", str(RPC_PORT))
+            set_app_setting("electrs_port", str(ELECTRS_PORT))
+            set_app_setting("rpc_user", RPC_USER)
+            _BOOT_ENV_RPC_PASS = ""
+            _write_sanitized_env()
 
-    NODE_HOST_LOCAL = (get_app_setting("node_host_local", NODE_HOST_LOCAL) or NODE_HOST_LOCAL).strip()
-    NODE_HOST_VPN = (get_app_setting("node_host_vpn", NODE_HOST_VPN) or NODE_HOST_VPN).strip()
-    NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
-    RPC_PORT = int(get_app_setting("rpc_port", str(RPC_PORT)) or RPC_PORT)
-    ELECTRS_PORT = int(get_app_setting("electrs_port", str(ELECTRS_PORT)) or ELECTRS_PORT)
-    RPC_USER = (get_app_setting("rpc_user", RPC_USER) or RPC_USER).strip()
-    RPC_PASS = vault_pw
+        raw_local = get_app_setting("node_host_local", None)
+        if raw_local is not None and raw_local.strip():
+            NODE_HOST_LOCAL = raw_local.strip()
+        raw_vpn = get_app_setting("node_host_vpn", None)
+        if raw_vpn is not None:
+            NODE_HOST_VPN = raw_vpn.strip()
+        NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
+        RPC_PORT = int(get_app_setting("rpc_port", str(RPC_PORT)) or RPC_PORT)
+        ELECTRS_PORT = int(get_app_setting("electrs_port", str(ELECTRS_PORT)) or ELECTRS_PORT)
+        raw_user = get_app_setting("rpc_user", None)
+        if raw_user is not None and raw_user.strip():
+            RPC_USER = raw_user.strip()
+        RPC_PASS = vault_pw
 
-    rpc_client.port = RPC_PORT
-    rpc_client.user = RPC_USER
-    rpc_client.password = RPC_PASS
-    rpc_client.session.auth = (RPC_USER, RPC_PASS)
-    electrs_client.port = ELECTRS_PORT
-    apply_network_mode()
+        rpc_client.port = RPC_PORT
+        rpc_client.user = RPC_USER
+        rpc_client.password = RPC_PASS
+        electrs_client.port = ELECTRS_PORT
+        _NET_EPOCH += 1
+        apply_network_mode()
 
 
 def clear_rpc_in_memory():
-    global RPC_PASS
-    RPC_PASS = ""
-    rpc_client.password = ""
-    rpc_client.session.auth = ("", "")
+    global RPC_PASS, _NET_EPOCH
+    with _NET_LOCK:
+        RPC_PASS = ""
+        rpc_client.password = ""
+        _NET_EPOCH += 1
 
 
 def update_node_config(
@@ -549,36 +689,47 @@ def update_node_config(
     rpc_user: str,
     rpc_pass: Optional[str] = None,
 ) -> Dict[str, Any]:
-    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS
+    global NODE_HOST, NODE_HOST_LOCAL, NODE_HOST_VPN, RPC_PORT, ELECTRS_PORT, RPC_USER, RPC_PASS, _NET_EPOCH
 
-    NODE_HOST_LOCAL = (local_host or "umbrel.local").strip()
-    NODE_HOST_VPN = (vpn_host or "").strip()
-    NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
-    RPC_PORT = int(rpc_port or 8332)
-    ELECTRS_PORT = int(electrs_port or 50001)
-    RPC_USER = (rpc_user or "umbrel").strip()
-    if rpc_pass is not None and rpc_pass.strip() != "":
-        RPC_PASS = rpc_pass.strip()
+    clean_local = _validate_host_str(local_host or "umbrel.local", "로컬 호스트", allow_empty=False)
+    clean_vpn = _validate_host_str(vpn_host or "", "VPN 호스트", allow_empty=True)
+    if "\r" in (rpc_user or "") or "\n" in (rpc_user or ""):
+        raise ValueError("RPC 사용자 이름에 허용되지 않는 문자가 포함되어 있습니다.")
+    clean_user = (rpc_user or "umbrel").strip()
+    clean_rpc_port = int(rpc_port or 8332)
+    clean_electrs_port = int(electrs_port or 50001)
+    if not (1 <= clean_rpc_port <= 65535) or not (1 <= clean_electrs_port <= 65535):
+        raise ValueError("포트 번호는 1~65535 범위여야 합니다.")
 
-    if is_vault_unlocked():
-        set_app_setting("node_host_local", NODE_HOST_LOCAL)
-        set_app_setting("node_host_vpn", NODE_HOST_VPN)
-        set_app_setting("rpc_port", str(RPC_PORT))
-        set_app_setting("electrs_port", str(ELECTRS_PORT))
-        set_app_setting("rpc_user", RPC_USER)
-        if RPC_PASS:
-            set_app_setting("rpc_pass", RPC_PASS)
+    with _NET_LOCK:
+        NODE_HOST_LOCAL = clean_local
+        NODE_HOST_VPN = clean_vpn
+        NODE_HOST = NODE_HOST_VPN or NODE_HOST_LOCAL
+        RPC_PORT = clean_rpc_port
+        ELECTRS_PORT = clean_electrs_port
+        RPC_USER = clean_user
+        if rpc_pass is not None and rpc_pass.strip() != "":
+            RPC_PASS = rpc_pass.strip()
 
-    rpc_client.port = RPC_PORT
-    rpc_client.user = RPC_USER
-    rpc_client.password = RPC_PASS
-    rpc_client.session.auth = (RPC_USER, RPC_PASS)
-    electrs_client.port = ELECTRS_PORT
+        if is_vault_unlocked():
+            set_app_setting("node_host_local", NODE_HOST_LOCAL)
+            set_app_setting("node_host_vpn", NODE_HOST_VPN)
+            set_app_setting("rpc_port", str(RPC_PORT))
+            set_app_setting("electrs_port", str(ELECTRS_PORT))
+            set_app_setting("rpc_user", RPC_USER)
+            if RPC_PASS:
+                set_app_setting("rpc_pass", RPC_PASS)
 
-    _write_sanitized_env()
+        rpc_client.port = RPC_PORT
+        rpc_client.user = RPC_USER
+        rpc_client.password = RPC_PASS
+        electrs_client.port = ELECTRS_PORT
+        _NET_EPOCH += 1
 
-    net = apply_network_mode()
-    return {**get_node_config(), "network": net}
+        _write_sanitized_env()
+
+        net = apply_network_mode()
+        return {**get_node_config(), "network": net}
 
 
 apply_network_mode()

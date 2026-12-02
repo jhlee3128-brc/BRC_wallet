@@ -34,25 +34,17 @@ elif [ "$OS_TYPE" = "Darwin" ]; then
   fi
 fi
 
-# [2/4] Ensure bundled fonts and .env file exist
-echo "[2/4] Checking fonts and .env configuration..."
+# [2/4] Verify bundled local fonts and .env file exist (zero external downloads)
+echo "[2/4] Checking local fonts and .env configuration..."
 if [ ! -f "frontend/fonts/JetBrainsMono-Regular.woff2" ]; then
-  echo "[SETUP] Downloading JetBrains Mono webfont..."
-  mkdir -p frontend/fonts
-  TMP_ZIP="/tmp/jbmono.zip"
-  TMP_DIR="/tmp/jbmono_ext"
-  curl -fL "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip" -o "$TMP_ZIP"
-  rm -rf "$TMP_DIR" && mkdir -p "$TMP_DIR"
-  unzip -q "$TMP_ZIP" -d "$TMP_DIR"
-  for w in Regular Medium SemiBold Bold; do
-    cp "$TMP_DIR/fonts/webfonts/JetBrainsMono-${w}.woff2" frontend/fonts/
-  done
-  rm -rf "$TMP_ZIP" "$TMP_DIR"
+  echo "[ERROR] Local bundled webfont missing: frontend/fonts/JetBrainsMono-Regular.woff2"
+  exit 1
 fi
 
 if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   cp ".env.example" ".env"
-  echo "[INFO] Created .env from .env.example."
+  chmod 600 ".env"
+  echo "[INFO] Created .env (chmod 600) from .env.example."
 fi
 
 # [3/4] Create virtual environment and install dependencies
