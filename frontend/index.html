@@ -890,19 +890,19 @@
         <label class="hud-micro-label">블록체인 스캔 시작 시점</label>
         <div class="grid-3" style="margin-bottom:8px;">
           <label class="cyber-card" style="padding:12px;cursor:pointer;">
-            <input type="radio" name="nw-scan-mode" value="now" checked />
+            <input type="radio" name="nw-scan-mode" value="now" />
             <span style="font-weight:600;">새 지갑</span>
-            <div style="font-size:11px;color:var(--text-muted);">즉시 완료</div>
+            <div style="font-size:11px;color:var(--text-muted);">과거 스캔 생략 (즉시 완료)</div>
+          </label>
+          <label class="cyber-card" style="padding:12px;cursor:pointer;">
+            <input type="radio" name="nw-scan-mode" value="zero" checked />
+            <span style="font-weight:600;">자동 스캔</span>
+            <div style="font-size:11px;color:var(--text-muted);">첫 거래 블록 자동 감지</div>
           </label>
           <label class="cyber-card" style="padding:12px;cursor:pointer;">
             <input type="radio" name="nw-scan-mode" value="date" />
-            <span style="font-weight:600;">날짜 지정</span>
+            <span style="font-weight:600;">스캔 시점 지정</span>
             <div style="font-size:11px;color:var(--text-muted);">지정일 이후 스캔</div>
-          </label>
-          <label class="cyber-card" style="padding:12px;cursor:pointer;">
-            <input type="radio" name="nw-scan-mode" value="zero" />
-            <span style="font-weight:600;">전체 스캔</span>
-            <div style="font-size:11px;color:var(--text-muted);">제네시스부터 스캔</div>
           </label>
         </div>
         <div id="nw-date-picker-box" class="hidden">
@@ -1164,7 +1164,7 @@
   <!-- Toast Notifications -->
   <div id="toast-container" class="toast-container"></div>
 
-  <script src="/static/i18n.js?v=15"></script>
-  <script src="/static/app.js?v=92"></script>
+  <script src="/static/i18n.js?v=17"></script>
+  <script src="/static/app.js?v=98"></script>
 </body>
 </html>

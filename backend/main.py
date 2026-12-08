@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -28,7 +29,6 @@ from backend.db import (
     get_tx_meta_map,
     get_utxo_meta_map,
     get_wallet_meta,
-    init_db,
     is_vault_initialized,
     is_vault_unlocked,
     lock_vault,
@@ -60,6 +60,17 @@ from backend.rpc import (
     sync_rpc_from_vault,
     update_node_config,
 )
+from backend.node_opt import (
+    bump_meta_version,
+    cached_wallet_response,
+    find_first_use_height,
+    get_cached_fees,
+    mark_wallet_ready,
+    optimize_import_timestamp,
+    set_cached_fees,
+    timestamp_to_height,
+    wallet_ready_cached,
+)
 from backend.ur_codec import (
     URKeyPayloadDecoder,
     URPsbtDecoder,
@@ -85,21 +96,53 @@ app.add_middleware(
 )
 
 
+def _apply_security_headers(resp):
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+        "base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
+    return resp
+
+
 @app.middleware("http")
 async def vault_lock_guard(request: Request, call_next):
     path = request.url.path
     public_paths = {"/api/auth/status", "/api/auth/unlock", "/api/auth/lock", "/api/node/status"}
     if path.startswith("/api/") and path not in public_paths:
         if not is_vault_unlocked():
-            return JSONResponse(
-                status_code=423,
-                content={
-                    "detail": "볼트가 잠겨 있습니다. 마스터 비밀번호를 입력하세요.",
-                    "locked": True,
-                    "initialized": is_vault_initialized(),
-                },
+            return _apply_security_headers(
+                JSONResponse(
+                    status_code=423,
+                    content={
+                        "detail": "볼트가 잠겨 있습니다. 마스터 비밀번호를 입력하세요.",
+                        "locked": True,
+                        "initialized": is_vault_initialized(),
+                    },
+                )
             )
-    return await call_next(request)
+    # Any state-changing API call invalidates the change-detection response caches
+    mutating = (
+        path.startswith("/api/")
+        and request.method not in ("GET", "HEAD", "OPTIONS")
+        and not path.startswith(_NON_MUTATING_POST_PREFIXES)
+    )
+    if mutating:
+        bump_meta_version()
+    response = await call_next(request)
+    if mutating:
+        bump_meta_version()
+    return _apply_security_headers(response)
+
+
+_NON_MUTATING_POST_PREFIXES = (
+    "/api/qr/",
+    "/api/psbt/ur-",
+    "/api/wallets/validate-key",
+)
 
 
 # -----------------------------
@@ -117,6 +160,14 @@ def ensure_wallet_loaded_and_registered(wallet_name: str) -> Dict[str, Any]:
     meta = get_wallet_meta(wallet_name)
     if not meta:
         raise HTTPException(status_code=404, detail=f"등록되지 않은 지갑입니다: {wallet_name}")
+
+    if wallet_ready_cached(wallet_name):
+        try:
+            descs = json.loads(meta.get("descriptors_json") or "[]")
+        except Exception:
+            descs = []
+        meta["mfp"] = extract_mfp_from_descriptors(descs)
+        return meta
 
     try:
         loaded = rpc_client.call("listwallets") or []
@@ -146,6 +197,7 @@ def ensure_wallet_loaded_and_registered(wallet_name: str) -> Dict[str, Any]:
         rpc_client.call("setwalletflag", ["avoid_reuse", True], wallet=wallet_name)
     except Exception:
         pass
+    mark_wallet_ready(wallet_name)
 
     try:
         descs = json.loads(meta.get("descriptors_json") or "[]")
@@ -412,6 +464,7 @@ class UrDecodeStepRequest(BaseModel):
 
 class RescanWalletRequest(BaseModel):
     start_height: int = 0
+    optimize: bool = Field(default=True, description="Start from the wallet's first-use height found via Electrs")
 
 
 class TraceBackwardRequest(BaseModel):
@@ -585,7 +638,7 @@ def api_node_status():
     try:
         info = rpc_client.call(
             "getblockchaininfo",
-            timeout=5.0,
+            timeout=10.0,
             host_override=snap_host,
             port_override=snap_rpc_port,
             auth_override=snap_auth,
@@ -609,7 +662,10 @@ def api_node_status():
     )
 
     fees = {"fast": 12.0, "medium": 6.0, "slow": 2.0, "fallback": False}
-    if core_status["connected"] and snap_epoch == get_network_epoch():
+    cached_fees = get_cached_fees(snap_host, snap_rpc_port) if core_status["connected"] else None
+    if cached_fees is not None:
+        fees = cached_fees
+    elif core_status["connected"] and snap_epoch == get_network_epoch():
         try:
             f_fast = rpc_client.call(
                 "estimatesmartfee", [2], timeout=4.0,
@@ -632,6 +688,7 @@ def api_node_status():
                 fees["slow"] = max(1.0, round(float(f_slow["feerate"]) * 100_000, 1))
             if not f_med.get("feerate"):
                 fees["fallback"] = True
+            set_cached_fees(snap_host, snap_rpc_port, fees)
         except Exception:
             fees["fallback"] = True
 
@@ -747,6 +804,10 @@ def api_reorder_wallets(req: ReorderWalletsRequest):
 @app.delete("/api/wallets/{wallet}")
 def api_delete_wallet(wallet: str):
     mark_wallet_deleted(wallet)
+    try:
+        rpc_client.call("unloadwallet", [wallet, False], timeout=5.0)
+    except Exception:
+        pass
     return {"ok": True, "deleted": wallet}
 
 
@@ -858,15 +919,38 @@ def api_rescan_wallet(wallet: str, req: RescanWalletRequest):
         raise HTTPException(status_code=409, detail="이미 블록체인 스캔이 진행 중입니다.")
 
     start_h = max(0, int(req.start_height))
+    probe_info: Dict[str, Any] = {"optimized": False}
+    if req.optimize:
+        try:
+            descs = json.loads((get_wallet_meta(wallet) or {}).get("descriptors_json") or "[]")
+        except Exception:
+            descs = []
+        if not descs:
+            try:
+                ld = rpc_client.call("listdescriptors", [], wallet=wallet, timeout=10.0) or {}
+                descs = [d.get("desc", "") for d in ld.get("descriptors", []) if d.get("desc")]
+            except Exception:
+                descs = []
+        probe = find_first_use_height(descs)
+        if probe.get("ok"):
+            if probe["height"] is None:
+                return {
+                    "ok": True, "wallet": wallet, "start_height": None, "skipped": True,
+                    "reason": "no_history", "optimized": True,
+                }
+            probe_info = {"optimized": start_h < probe["height"], "first_use_height": probe["height"]}
+            start_h = max(start_h, int(probe["height"]))
 
     def _bg_rescan():
         try:
             rpc_client.call("rescanblockchain", [start_h], wallet=wallet, timeout=3600.0)
         except Exception as e:
             print(f"[rescanblockchain:{wallet}] error: {e}")
+        finally:
+            bump_meta_version()
 
     threading.Thread(target=_bg_rescan, daemon=True).start()
-    return {"ok": True, "wallet": wallet, "start_height": start_h}
+    return {"ok": True, "wallet": wallet, "start_height": start_h, "skipped": False, **probe_info}
 
 
 @app.post("/api/wallets/validate-key")
@@ -965,9 +1049,11 @@ def api_create_wallet(req: CreateWalletRequest):
 
         formatted_keys_0 = []
         formatted_keys_1 = []
+        converted_xpubs = []
         for idx, signer in enumerate(req.signers, start=1):
             try:
                 xpub, _prefix = convert_to_xpub(signer.key)
+                converted_xpubs.append(xpub)
                 fk = format_origin_and_key(xpub, signer.fingerprint, signer.derivation_path)
                 formatted_keys_0.append(f"{fk}/0/*")
                 formatted_keys_1.append(f"{fk}/1/*")
@@ -985,10 +1071,16 @@ def api_create_wallet(req: CreateWalletRequest):
         else:
             n_tot = len(req.signers)
             m_req = int(req.m_required)
-            if n_tot < 2 or m_req < 1 or m_req > n_tot:
+            max_n = 15 if resolved_script_type == "legacy_p2sh_multisig" else 20
+            if n_tot < 2 or n_tot > max_n or m_req < 1 or m_req > n_tot:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"다중서명 M-of-N 설정이 올바르지 않습니다 ({m_req}-of-{n_tot}).",
+                    detail=f"다중서명 M-of-N 설정이 올바르지 않습니다 ({m_req}-of-{n_tot}, 최대 {max_n}명).",
+                )
+            if len(set(converted_xpubs)) != len(converted_xpubs):
+                raise HTTPException(
+                    status_code=400,
+                    detail="동일한 서명자 확장 공개키가 중복 입력되었습니다.",
                 )
             raw_recv_desc = spec["template_recv"].format(m=m_req, keys_0=",".join(formatted_keys_0))
             raw_change_desc = spec["template_change"].format(m=m_req, keys_1=",".join(formatted_keys_1))
@@ -1016,12 +1108,12 @@ def api_create_wallet(req: CreateWalletRequest):
 
         try:
             raw_recv_desc = re.sub(
-                r"\b([yzYZ]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
+                r"\b([yzYZuvUV]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
                 lambda m: convert_to_xpub(m.group(1))[0],
                 raw_recv_desc,
             )
             raw_change_desc = re.sub(
-                r"\b([yzYZ]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
+                r"\b([yzYZuvUV]pub[1-9A-HJ-NP-Za-km-z]{60,})\b",
                 lambda m: convert_to_xpub(m.group(1))[0],
                 raw_change_desc,
             )
@@ -1092,6 +1184,11 @@ def api_create_wallet(req: CreateWalletRequest):
         except Exception:
             pass
 
+    # Historical scan: start from the wallet's first on-chain use (Electrs) instead of genesis/user timestamp
+    scan_probe: Dict[str, Any] = {"optimized": False}
+    if not attached_existing:
+        scan_ts, scan_probe = optimize_import_timestamp(scan_ts, [checked_recv, checked_change])
+
     recv_entry: Dict[str, Any] = {
         "desc": checked_recv,
         "timestamp": scan_ts,
@@ -1141,17 +1238,59 @@ def api_create_wallet(req: CreateWalletRequest):
                 )
             except Exception:
                 pass
+        # If previously imported with "now" (txcount==0) and user requests historical scan, rescan from first use / user timestamp
+        attach_scanning = False
+        attach_probe: Dict[str, Any] = {"optimized": False}
+        if scan_ts != "now":
+            try:
+                winfo_att = rpc_client.call("getwalletinfo", wallet=wname, timeout=5.0) or {}
+                if not winfo_att.get("scanning") and int(winfo_att.get("txcount") or 0) == 0:
+                    user_min_h = timestamp_to_height(int(scan_ts)) if isinstance(scan_ts, int) and scan_ts > 0 else 0
+                    probe = find_first_use_height([checked_recv, checked_change])
+                    if probe.get("ok"):
+                        if probe["height"] is None:
+                            attach_probe = {"optimized": True, "first_use_height": None}
+                        else:
+                            start_h = max(user_min_h, int(probe["height"]))
+                            attach_probe = {"optimized": True, "first_use_height": start_h}
+                            attach_scanning = True
+
+                            def _bg_attach_rescan(h=start_h):
+                                try:
+                                    rpc_client.call("rescanblockchain", [h], wallet=wname, timeout=3600.0)
+                                except Exception as e:
+                                    print(f"[rescanblockchain:{wname}] attach error: {e}")
+                                finally:
+                                    bump_meta_version()
+
+                            threading.Thread(target=_bg_attach_rescan, daemon=True).start()
+                    else:
+                        attach_scanning = True
+
+                        def _bg_attach_rescan_full(h=user_min_h):
+                            try:
+                                rpc_client.call("rescanblockchain", [h], wallet=wname, timeout=3600.0)
+                            except Exception as e:
+                                print(f"[rescanblockchain:{wname}] attach error: {e}")
+                            finally:
+                                bump_meta_version()
+
+                        threading.Thread(target=_bg_attach_rescan_full, daemon=True).start()
+            except Exception:
+                pass
         return {
             "wallet": get_wallet_meta(wname),
             "receive_descriptor": checked_recv,
             "change_descriptor": checked_change,
             "attached_existing": True,
-            "scanning_in_background": False,
+            "scanning_in_background": attach_scanning,
             "import_result": None,
+            "scan_optimization": attach_probe,
         }
 
     # If scan_ts == "now", import synchronously; if historical scan (0 or timestamp), run in background thread if it takes > 3s
-    import_result_holder: Dict[str, Any] = {"done": False, "error": None, "result": None}
+    state_lock = threading.Lock()
+    import_result_holder: Dict[str, Any] = {"done": False, "error": None, "result": None, "caller_returned": False}
 
     def _run_import():
         try:
@@ -1182,23 +1321,35 @@ def api_create_wallet(req: CreateWalletRequest):
         except Exception as err:
             import_result_holder["error"] = str(err)
         finally:
-            import_result_holder["done"] = True
+            with state_lock:
+                import_result_holder["done"] = True
+                if import_result_holder["error"] and import_result_holder["caller_returned"]:
+                    print(f"[importdescriptors:{wname}] background error: {import_result_holder['error']}")
+                    mark_wallet_deleted(wname)
+            bump_meta_version()
 
     t = threading.Thread(target=_run_import, daemon=True)
     t.start()
     t.join(timeout=3.5)
 
-    if import_result_holder["done"] and import_result_holder["error"]:
+    with state_lock:
+        done_now = import_result_holder["done"]
+        err_now = import_result_holder["error"]
+        if not done_now:
+            import_result_holder["caller_returned"] = True
+
+    if done_now and err_now:
         mark_wallet_deleted(wname)
-        raise HTTPException(status_code=400, detail=f"디스크립터 등록 실패: {import_result_holder['error']}")
+        raise HTTPException(status_code=400, detail=f"디스크립터 등록 실패: {err_now}")
 
     return {
         "wallet": get_wallet_meta(wname),
         "receive_descriptor": checked_recv,
         "change_descriptor": checked_change,
         "attached_existing": False,
-        "scanning_in_background": not import_result_holder["done"],
+        "scanning_in_background": not done_now,
         "import_result": import_result_holder["result"],
+        "scan_optimization": scan_probe,
     }
 
 
@@ -1218,6 +1369,24 @@ def api_wallet_status(wallet: str):
 
 @app.get("/api/wallets/{wallet}/overview")
 def api_wallet_overview(wallet: str):
+    ensure_wallet_loaded_and_registered(wallet)
+    return cached_wallet_response(wallet, "overview", (), lambda: _build_wallet_overview(wallet))
+
+
+def _portfolio_row_from_node(wallet: str) -> Tuple[int, int, int]:
+    """(trusted_sats, pending_sats, utxo_count) for a non-active wallet. Raises on RPC error (never cached)."""
+    b_all = rpc_client.call("getbalances", wallet=wallet, timeout=4.0)
+    m = b_all.get("mine", b_all.get("watchonly", {}))
+    w_utxos = rpc_client.call("listunspent", [0, 9999999], wallet=wallet, timeout=4.0) or []
+    w_locked = rpc_client.call("listlockunspent", [], wallet=wallet, timeout=4.0) or []
+    return (
+        sats_from_btc(float(m.get("trusted", 0.0))),
+        sats_from_btc(float(m.get("untrusted_pending", 0.0))),
+        len(w_utxos) + len(w_locked),
+    )
+
+
+def _build_wallet_overview(wallet: str):
     meta = ensure_wallet_loaded_and_registered(wallet)
     try:
         balances_all = rpc_client.call("getbalances", wallet=wallet)
@@ -1330,22 +1499,18 @@ def api_wallet_overview(wallet: str):
             w_utxo_count = len(live_utxos)
             w_scanning = scanning
         elif is_loaded:
+            winfo_lw: Optional[Dict[str, Any]] = None
             try:
-                b_all = rpc_client.call("getbalances", wallet=lw, timeout=4.0)
-                m = b_all.get("mine", b_all.get("watchonly", {}))
-                w_trusted_sats = sats_from_btc(float(m.get("trusted", 0.0)))
-                w_pending_sats = sats_from_btc(float(m.get("untrusted_pending", 0.0)))
-            except Exception:
-                pass
-            try:
-                w_utxos = rpc_client.call("listunspent", [0, 9999999], wallet=lw, timeout=4.0) or []
-                w_locked = rpc_client.call("listlockunspent", [], wallet=lw, timeout=4.0) or []
-                w_utxo_count = len(w_utxos) + len(w_locked)
-            except Exception:
-                pass
-            try:
-                winfo_lw = rpc_client.call("getwalletinfo", wallet=lw, timeout=4.0)
+                winfo_lw = rpc_client.call("getwalletinfo", wallet=lw, timeout=4.0) or {}
                 w_scanning = winfo_lw.get("scanning")
+            except Exception:
+                pass
+            # Re-query balances/UTXO count only when this wallet's fingerprint changed
+            try:
+                row = cached_wallet_response(
+                    lw, "portfolio_row", (), lambda lw=lw: _portfolio_row_from_node(lw), winfo=winfo_lw
+                ) if winfo_lw is not None else _portfolio_row_from_node(lw)
+                w_trusted_sats, w_pending_sats, w_utxo_count = row
             except Exception:
                 pass
 
@@ -1412,9 +1577,11 @@ def _format_transactions_list(
         txid = item.get("txid")
         if not txid:
             continue
+        cat = item.get("category", "receive")
+        if cat == "orphan":
+            continue
         amt_sats = sats_from_btc(item.get("amount", 0.0))
         fee_sats = abs(sats_from_btc(item.get("fee", 0.0))) if item.get("fee") is not None else 0
-        cat = item.get("category", "receive")
         vout = item.get("vout", 0)
         addr = item.get("address", "")
         ts = item.get("time") or item.get("blocktime") or 0
@@ -1554,6 +1721,10 @@ def _format_transactions_list(
 @app.get("/api/wallets/{wallet}/transactions")
 def api_wallet_transactions(wallet: str):
     ensure_wallet_loaded_and_registered(wallet)
+    return cached_wallet_response(wallet, "transactions", (), lambda: _build_wallet_transactions(wallet))
+
+
+def _build_wallet_transactions(wallet: str):
     live_utxos = get_all_wallet_utxos(wallet)
     decoded_txs = collect_wallet_decoded_txs(wallet, limit=80)
     sync_and_propagate_labels(wallet, decoded_txs, live_utxos)
@@ -1586,8 +1757,11 @@ def api_transaction_detail(wallet: str, txid: str):
 
     inputs_out = []
     total_in_sats = 0
+    has_coinbase = False
+    all_inputs_resolved = True
     for vin in dec.get("vin", []):
         if "coinbase" in vin:
+            has_coinbase = True
             inputs_out.append(
                 {
                     "txid": "coinbase",
@@ -1604,6 +1778,7 @@ def api_transaction_detail(wallet: str, txid: str):
         p_op = f"{p_txid}:{p_vout}"
         p_addr = ""
         p_sats = 0
+        in_resolved = False
         try:
             p_dec = electrs_client.get_decoded_tx(p_txid, rpc_client, wallet=wallet)
             if p_dec and p_vout < len(p_dec.get("vout", [])):
@@ -1611,8 +1786,11 @@ def api_transaction_detail(wallet: str, txid: str):
                 p_sats = sats_from_btc(pv.get("value", 0.0))
                 spk = pv.get("scriptPubKey", {})
                 p_addr = spk.get("address") or (spk.get("addresses") or [""])[0]
+                in_resolved = True
         except Exception:
             pass
+        if not in_resolved:
+            all_inputs_resolved = False
 
         cls = classify_wallet_address(wallet, p_addr, addr_map) if p_addr else {"is_mine": False, "is_change": False}
         um = utxo_map.get(p_op, {})
@@ -1663,7 +1841,16 @@ def api_transaction_detail(wallet: str, txid: str):
         )
 
     vsize = dec.get("vsize") or dec.get("size") or 1
-    fee_sats = max(0, total_in_sats - total_out_sats) if total_in_sats > 0 else 0
+    if not has_coinbase and all_inputs_resolved and total_in_sats >= total_out_sats:
+        fee_sats = total_in_sats - total_out_sats
+    else:
+        fee_sats = 0
+        try:
+            wtx = rpc_client.call("gettransaction", [txid], wallet=wallet)
+            if wtx and wtx.get("fee") is not None:
+                fee_sats = abs(sats_from_btc(wtx["fee"]))
+        except Exception:
+            pass
     fee_rate = round(fee_sats / vsize, 2) if fee_sats > 0 and vsize > 0 else 0.0
 
     return {
@@ -1694,23 +1881,29 @@ def api_generate_receive_address(wallet: str, req: NewAddressRequest):
     addr_map = get_address_meta_map(wallet)
     target_addr = None
 
-    # Prefer lowest-index unused receive address unless force_new is requested
+    try:
+        received_list = rpc_client.call("listreceivedbyaddress", [0, True, True], wallet=wallet) or []
+    except Exception:
+        received_list = []
+    used_addrs = {r.get("address") for r in received_list if r.get("address") and len(r.get("txids", [])) > 0}
+    unused_candidates = []
+    for a, am in addr_map.items():
+        if not am.get("is_change") and a not in used_addrs:
+            cls = classify_wallet_address(wallet, a, addr_map)
+            if not cls["is_change"]:
+                idx = cls.get("derivation_index")
+                unused_candidates.append((idx if idx is not None else 999999, a))
+
+    # Prefer lowest-index unused receive address unless force_new is requested; enforce BIP-44 gap limit (20)
     if not req.force_new:
-        try:
-            received_list = rpc_client.call("listreceivedbyaddress", [0, True, True], wallet=wallet) or []
-        except Exception:
-            received_list = []
-        used_addrs = {r.get("address") for r in received_list if r.get("address") and len(r.get("txids", [])) > 0}
-        unused_candidates = []
-        for a, am in addr_map.items():
-            if not am.get("is_change") and a not in used_addrs:
-                cls = classify_wallet_address(wallet, a, addr_map)
-                if not cls["is_change"]:
-                    idx = cls.get("derivation_index")
-                    unused_candidates.append((idx if idx is not None else 999999, a))
         if unused_candidates:
             unused_candidates.sort(key=lambda x: x[0])
             target_addr = unused_candidates[0][1]
+    elif len(unused_candidates) >= 20:
+        raise HTTPException(
+            status_code=400,
+            detail="BIP-44 Gap Limit(미사용 입금 주소 20개)에 도달했습니다. 기존 미사용 주소를 먼저 사용하세요.",
+        )
 
     if not target_addr:
         try:
@@ -1892,6 +2085,21 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
     multi_signers: List[Dict[str, str]] = []
     m_required: Optional[int] = None
 
+    # 0. Reject private keys in QR payloads immediately
+    if re.search(r"\b[xyzYZtuvUV]prv[1-9A-HJ-NP-Za-km-z]{60,}\b", text):
+        return {
+            "found": True,
+            "raw_text": text,
+            "valid": False,
+            "key": "",
+            "fingerprint": "",
+            "derivation_path": "",
+            "detected_script_type": None,
+            "detected_label": None,
+            "is_multisig": False,
+            "warning": "보안 경고: 개인키(xprv/zprv 등)는 절대 입력할 수 없습니다. 워치온리 공개키만 허용됩니다.",
+        }
+
     # 1. Try JSON payload (Coldcard / Passport / SeedSigner / Coconut Vault)
     if text.startswith("{"):
         try:
@@ -1903,7 +2111,10 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
                 for candidate_section in ("bip84", "bip86", "bip49", "bip44", "p2wsh", "p2sh_p2wsh"):
                     sec = obj.get(candidate_section)
                     if isinstance(sec, dict):
-                        k = sec.get("xpub") or sec.get("zpub") or sec.get("ypub") or sec.get("Zpub") or sec.get("Ypub")
+                        k = (
+                            sec.get("xpub") or sec.get("zpub") or sec.get("ypub") or sec.get("Zpub") or sec.get("Ypub")
+                            or sec.get("tpub") or sec.get("vpub") or sec.get("upub") or sec.get("Vpub") or sec.get("Upub")
+                        )
                         if k:
                             key = str(k).strip()
                             path = str(sec.get("deriv") or sec.get("path") or "").strip()
@@ -1911,14 +2122,17 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
                                 fp = str(sec["xfp"]).strip().lower()
                             break
                 if not key:
-                    key = str(obj.get("xpub") or obj.get("zpub") or obj.get("ypub") or obj.get("Zpub") or obj.get("Ypub") or "").strip()
+                    key = str(
+                        obj.get("xpub") or obj.get("zpub") or obj.get("ypub") or obj.get("Zpub") or obj.get("Ypub")
+                        or obj.get("tpub") or obj.get("vpub") or obj.get("upub") or obj.get("Vpub") or obj.get("Upub") or ""
+                    ).strip()
                     path = str(obj.get("path") or obj.get("deriv") or obj.get("derivation") or "").strip()
         except Exception:
             pass
 
     # 2. Try [fingerprint/path]ext_key or multi-key descriptor
     if not key:
-        all_origins = re.findall(r"\[([0-9a-fA-F]{8})([^\]]*)\]([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]+)", text)
+        all_origins = re.findall(r"\[([0-9a-fA-F]{8})([^\]]*)\]([xyYzZtuvUV]pub[1-9A-HJ-NP-Za-km-z]+)", text)
         if len(all_origins) >= 2:
             m_match = re.search(r"(?:sortedmulti|multi)\((\d+)\s*,", text)
             if m_match:
@@ -1945,7 +2159,7 @@ def parse_hw_xpub_payload(raw_text: str) -> Dict[str, Any]:
             path = all_origins[0][1].lstrip("/")
             key = all_origins[0][2]
         else:
-            key_match = re.search(r"([xyYzZ]pub[1-9A-HJ-NP-Za-km-z]{60,})", text)
+            key_match = re.search(r"([xyYzZtuvUV]pub[1-9A-HJ-NP-Za-km-z]{60,})", text)
             if key_match:
                 key = key_match.group(1)
             fp_match = re.search(r"\[([0-9a-fA-F]{8})(?:/|\])", text)
@@ -2108,6 +2322,11 @@ async def api_decode_qr_file(file: UploadFile = File(...)):
 
 @app.get("/api/wallets/{wallet}/utxos")
 def api_list_utxos(wallet: str):
+    ensure_wallet_loaded_and_registered(wallet)
+    return cached_wallet_response(wallet, "utxos", (), lambda: _build_utxo_list(wallet))
+
+
+def _build_utxo_list(wallet: str):
     meta = ensure_wallet_loaded_and_registered(wallet)
     live_utxos = get_all_wallet_utxos(wallet)
     decoded_txs = collect_wallet_decoded_txs(wallet, limit=60)
@@ -2256,6 +2475,49 @@ def api_validate_address(address: str = Query(..., min_length=1)):
         return {"isvalid": False, "error": str(e)}
 
 
+def _validate_fee_rate(val: float) -> float:
+    f = float(val)
+    if not math.isfinite(f) or f < 1.0 or f > 5000.0:
+        raise HTTPException(status_code=400, detail="수수료율은 1.0 ~ 5,000 sat/vB 범위의 유효한 숫자여야 합니다.")
+    return f
+
+
+def _safe_locktime() -> int:
+    """Anti-fee-sniping locktime (current tip height when available, else 0)."""
+    try:
+        tip = rpc_client.call("getblockcount", timeout=3.0)
+        if isinstance(tip, int) and tip > 0:
+            return tip
+    except Exception:
+        pass
+    return 0
+
+
+def _dust_limit_sats(
+    address_type: str = "",
+    val_info: Optional[Dict[str, Any]] = None,
+    is_multisig: bool = False,
+) -> int:
+    """Bitcoin Core dustRelayFee=3 sat/vB threshold per script type (P2WPKH=294, P2WSH/P2TR=330, P2SH=540, P2PKH=546)."""
+    if val_info:
+        if val_info.get("iswitness"):
+            wver = val_info.get("witness_version")
+            wprog = val_info.get("witness_program") or ""
+            if wver == 0 and len(wprog) == 40:
+                return 294
+            return 330
+        if val_info.get("isscript"):
+            return 540
+        return 546
+    if address_type == "bech32":
+        return 330 if is_multisig else 294
+    if address_type == "bech32m":
+        return 330
+    if address_type == "p2sh-segwit":
+        return 540
+    return 546
+
+
 # -----------------------------
 # PSBT Create / Combine / Broadcast
 # -----------------------------
@@ -2305,8 +2567,9 @@ def api_create_psbt(wallet: str, req: CreatePsbtRequest):
 
     total_chosen_sats = sum(sats_from_btc(live_by_op[op]["amount"]) for op in chosen_ops)
     target_sats = total_chosen_sats if req.send_max else int(req.amount_sats)
-    if target_sats <= 546:
-        raise HTTPException(status_code=400, detail="송금 금액은 최소 더스트 한도(546 sats)를 초과해야 합니다.")
+    dust_limit = _dust_limit_sats(val_info=val)
+    if target_sats < dust_limit:
+        raise HTTPException(status_code=400, detail=f"송금 금액은 최소 더스트 한도({dust_limit} sats) 이상이어야 합니다.")
     if target_sats > total_chosen_sats:
         raise HTTPException(
             status_code=400,
@@ -2329,10 +2592,11 @@ def api_create_psbt(wallet: str, req: CreatePsbtRequest):
                 detail=f"OP_RETURN 데이터는 UTF-8 기준 80바이트 이하여야 합니다 (현재 {len(op_bytes)}바이트).",
             )
         outputs_arg.append({"data": op_bytes.hex()})
+    fee_rate = _validate_fee_rate(req.fee_rate_sat_vb)
     options_arg: Dict[str, Any] = {
         "change_type": meta.get("address_type", "bech32"),
         "includeWatching": True,
-        "fee_rate": max(1.0, float(req.fee_rate_sat_vb)),
+        "fee_rate": fee_rate,
         "replaceable": True,
     }
     if req.selected_outpoints or req.send_max:
@@ -2344,7 +2608,7 @@ def api_create_psbt(wallet: str, req: CreatePsbtRequest):
     try:
         funded = rpc_client.call(
             "walletcreatefundedpsbt",
-            [inputs_arg, outputs_arg, 0, options_arg, True],
+            [inputs_arg, outputs_arg, _safe_locktime(), options_arg, True],
             wallet=wallet,
         )
     except BitcoinRPCError as e:
@@ -2354,7 +2618,7 @@ def api_create_psbt(wallet: str, req: CreatePsbtRequest):
     fee_sats = sats_from_btc(funded.get("fee", 0.0))
     changepos = funded.get("changepos", -1)
     return _build_psbt_response(
-        psbt_b64, fee_sats, changepos, live_by_op, utxo_meta_map, req.fee_rate_sat_vb
+        psbt_b64, fee_sats, changepos, live_by_op, utxo_meta_map, fee_rate
     )
 
 
@@ -2376,15 +2640,18 @@ def _derive_unused_receive_addresses(wallet: str, count: int, addr_type: str) ->
     try:
         desc_res = rpc_client.call("listdescriptors", [], wallet=wallet)
         descs = desc_res.get("descriptors", [])
-        ext_desc = next(
-            (d["desc"] for d in descs if d.get("active", True) and not d.get("internal", False)),
+        ext_entry = next(
+            (d for d in descs if d.get("active", True) and not d.get("internal", False)),
             None,
         )
-        if ext_desc:
+        if ext_entry and ext_entry.get("desc"):
+            rng = ext_entry.get("range")
+            desc_max = int(rng[1]) if isinstance(rng, list) and len(rng) == 2 else 1000
             start_idx = max_idx + 1
-            derived = rpc_client.call("deriveaddresses", [ext_desc, [start_idx, start_idx + count - 1]])
-            if isinstance(derived, list) and len(derived) == count:
-                return derived
+            if start_idx + count - 1 <= desc_max:
+                derived = rpc_client.call("deriveaddresses", [ext_entry["desc"], [start_idx, start_idx + count - 1]])
+                if isinstance(derived, list) and len(derived) == count:
+                    return derived
     except Exception:
         pass
 
@@ -2414,41 +2681,35 @@ def api_reshape_utxos(wallet: str, req: ReshapeUtxosRequest):
         total_in_sats += sats_from_btc(live_by_op[op]["amount"])
 
     addr_type = meta.get("address_type", "bech32")
-    fee_rate = max(1.0, float(req.fee_rate_sat_vb))
-    input_vb = 58 if addr_type == "bech32m" else (91 if addr_type == "p2sh-segwit" else (148 if addr_type == "legacy" else 68))
-    if meta.get("is_multisig"):
-        input_vb = max(
-            input_vb,
-            50 + int(meta.get("m_required") or 2) * 20 + int(meta.get("n_total") or 3) * 10,
-        )
+    fee_rate = _validate_fee_rate(req.fee_rate_sat_vb)
+    dust_limit = _dust_limit_sats(address_type=addr_type, is_multisig=bool(meta.get("is_multisig")))
 
     # Determine output amounts
     if req.mode == "consolidate":
+        if total_in_sats < dust_limit:
+            raise HTTPException(status_code=400, detail=f"선택된 UTXO 금액이 더스트 한도({dust_limit} sats) 미만입니다.")
         out_amounts = [total_in_sats]
-        subtract_all = True
+        subtract_indices = [0]
     elif req.mode == "equal":
         n_split = int(req.split_count)
         if n_split < 2 or n_split > 20:
             raise HTTPException(status_code=400, detail="균등 분할 개수는 2~20개 사이여야 합니다.")
-        est_vb = len(inputs_arg) * input_vb + n_split * 34 + 12
-        est_fee = int(round(est_vb * fee_rate)) + 50
-        distributable = total_in_sats - est_fee
-        each = distributable // n_split
-        if each <= 546:
-            raise HTTPException(status_code=400, detail="분할 후 각 UTXO 금액이 더스트 한도(546 sats) 이하입니다.")
-        rem = distributable - each * n_split
+        each = total_in_sats // n_split
+        if each < dust_limit:
+            raise HTTPException(status_code=400, detail=f"분할 후 각 UTXO 금액이 더스트 한도({dust_limit} sats) 미만입니다.")
+        rem = total_in_sats - each * n_split
         out_amounts = [each + (rem if i == 0 else 0) for i in range(n_split)]
-        subtract_all = False
+        subtract_indices = list(range(n_split))
     elif req.mode == "custom":
         amts = [int(a) for a in req.custom_amounts_sats if int(a) > 0]
         if not amts:
             raise HTTPException(status_code=400, detail="생성할 출력 수량을 1개 이상 입력하세요.")
-        if any(a <= 546 for a in amts):
-            raise HTTPException(status_code=400, detail="모든 출력 금액은 546 sats를 초과해야 합니다.")
+        if any(a < dust_limit for a in amts):
+            raise HTTPException(status_code=400, detail=f"모든 출력 금액은 더스트 한도({dust_limit} sats) 이상이어야 합니다.")
         if sum(amts) >= total_in_sats:
             raise HTTPException(status_code=400, detail="지정된 출력 합계가 선택된 UTXO 총액(수수료 포함)보다 크거나 같습니다.")
         out_amounts = amts
-        subtract_all = False
+        subtract_indices = []
     else:
         raise HTTPException(status_code=400, detail="지원하지 않는 재구성 모드입니다.")
 
@@ -2467,13 +2728,13 @@ def api_reshape_utxos(wallet: str, req: ReshapeUtxosRequest):
         "add_inputs": False,
         "replaceable": True,
     }
-    if subtract_all:
-        options_arg["subtractFeeFromOutputs"] = [0]
+    if subtract_indices:
+        options_arg["subtractFeeFromOutputs"] = subtract_indices
 
     try:
         funded = rpc_client.call(
             "walletcreatefundedpsbt",
-            [inputs_arg, outputs_arg, 0, options_arg, True],
+            [inputs_arg, outputs_arg, _safe_locktime(), options_arg, True],
             wallet=wallet,
         )
     except BitcoinRPCError as e:
@@ -2656,15 +2917,16 @@ def api_inspect_or_combine_psbt(wallet: str, req: InspectOrCombinePsbtRequest):
     m_req = int(meta.get("m_required", 1))
     n_tot = int(meta.get("n_total", 1))
 
-    # Count signatures per input
+    # Count signatures per input (including BIP-371 Taproot key/script-path sigs)
     sig_counts = []
     for pin in psbt_inputs:
         partial_sigs = pin.get("partial_signatures", {})
+        tap_sigs = (1 if pin.get("tap_key_sig") else 0) + len(pin.get("tap_script_sigs") or {})
         has_final = bool(pin.get("final_scriptwitness") or pin.get("final_scriptsig"))
         if has_final:
             sig_counts.append(m_req)
         else:
-            sig_counts.append(len(partial_sigs))
+            sig_counts.append(len(partial_sigs) + tap_sigs)
 
     min_sigs = min(sig_counts) if sig_counts else 0
     addr_map = get_address_meta_map(wallet)
@@ -2777,6 +3039,8 @@ def api_broadcast_psbt(wallet: str, req: BroadcastPsbtRequest):
         raw_hex = finalized["hex"]
         txid = rpc_client.call("sendrawtransaction", [raw_hex])
         return {"ok": True, "txid": txid, "raw_hex": raw_hex}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     except BitcoinRPCError as e:
         raise HTTPException(status_code=400, detail=f"트랜잭션 브로드캐스트 실패: {e}")
 
@@ -2794,8 +3058,10 @@ def api_bump_fee_psbt(wallet: str, req: BumpFeeRequest):
         raise HTTPException(status_code=400, detail="이미 블록에 확정된 트랜잭션은 RBF 수수료 인상이 불가능합니다.")
     if confs < 0:
         raise HTTPException(status_code=400, detail="충돌(Conflicted) 상태인 트랜잭션은 RBF 수수료 인상이 불가능합니다.")
+    if tx_info.get("bip125-replaceable") == "no":
+        raise HTTPException(status_code=400, detail="이 트랜잭션은 RBF(BIP-125)가 비활성화되어 수수료 인상이 불가능합니다.")
 
-    fee_rate = max(1.0, float(req.fee_rate_sat_vb))
+    fee_rate = _validate_fee_rate(req.fee_rate_sat_vb)
     try:
         bumped = rpc_client.call("psbtbumpfee", [req.txid, {"fee_rate": fee_rate}], wallet=wallet)
     except BitcoinRPCError as e:
@@ -2901,6 +3167,14 @@ def api_ur_decode_step(req: UrDecodeStepRequest):
 # -----------------------------
 @app.get("/api/wallets/{wallet}/flow")
 def api_wallet_flow_graph(wallet: str, focus_outpoint: Optional[str] = None, focus_txid: Optional[str] = None):
+    ensure_wallet_loaded_and_registered(wallet)
+    return cached_wallet_response(
+        wallet, "flow", (focus_outpoint, focus_txid),
+        lambda: _build_flow_graph(wallet, focus_outpoint, focus_txid),
+    )
+
+
+def _build_flow_graph(wallet: str, focus_outpoint: Optional[str] = None, focus_txid: Optional[str] = None):
     meta = ensure_wallet_loaded_and_registered(wallet)
     live_utxos = get_all_wallet_utxos(wallet)
     decoded_txs = collect_wallet_decoded_txs(wallet, limit=60)
@@ -3297,10 +3571,18 @@ def api_flow_trace_forward(wallet: str, req: TraceForwardRequest):
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"Electrs 스크립트 해시 이력 조회 실패: {e}")
 
+    MAX_FORWARD_SCAN = 100
+    scan_history = history
+    truncated = False
+    if len(history) > MAX_FORWARD_SCAN:
+        truncated = True
+        t_idx = next((i for i, h in enumerate(history) if h.get("tx_hash") == target_txid), 0)
+        scan_history = history[t_idx : t_idx + MAX_FORWARD_SCAN]
+
     spending_dec = None
     spending_txid = None
 
-    for h in history:
+    for h in scan_history:
         cand_txid = h.get("tx_hash")
         if not cand_txid or cand_txid == target_txid:
             continue
@@ -3317,11 +3599,16 @@ def api_flow_trace_forward(wallet: str, req: TraceForwardRequest):
             continue
 
     if not spending_dec or not spending_txid:
+        msg = (
+            f"이 주소의 이력이 많아({len(history)}건) 최근 {MAX_FORWARD_SCAN}건 범위에서 소비 내역을 찾지 못했습니다."
+            if truncated
+            else "해당 출력은 아직 외부에서 소비(Spend)되지 않은 미사용 상태입니다."
+        )
         return {
             "spent": False,
             "nodes": [],
             "edges": [],
-            "message": "해당 출력은 아직 외부에서 소비(Spend)되지 않은 미사용 상태입니다.",
+            "message": msg,
         }
 
     addr_map = get_address_meta_map(wallet)

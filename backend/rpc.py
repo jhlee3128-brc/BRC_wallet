@@ -32,26 +32,22 @@ RPC_USER = os.getenv("RPC_USER", "umbrel")
 _BOOT_ENV_RPC_PASS = os.getenv("RPC_PASS", "").strip()
 RPC_PASS = ""
 ELECTRS_PORT = int(os.getenv("ELECTRS_PORT", "50001"))
-DEFAULT_WALLET = os.getenv("DEFAULT_WALLET", "my_watchonly")
 
 ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
 # SLIP-132 version magic bytes
 XPUB_VERSION = b"\x04\x88\xb2\x1e"
-SLIP132_PREFIXES = {
-    "xpub": "xpub",
-    "ypub": "ypub",
-    "zpub": "zpub",
-    "Ypub": "Ypub",
-    "Zpub": "Zpub",
-}
+TPUB_VERSION = b"\x04\x35\x87\xcf"
+SLIP132_MAINNET_PREFIXES = {"xpub", "ypub", "zpub", "Ypub", "Zpub"}
+SLIP132_TESTNET_PREFIXES = {"tpub", "upub", "vpub", "Upub", "Vpub"}
+SLIP132_PREFIXES = {p: p for p in (SLIP132_MAINNET_PREFIXES | SLIP132_TESTNET_PREFIXES)}
 
 WALLET_SPECS = {
     "bip44_legacy": {
         "label": "레거시 (BIP44)",
         "badge": "BIP44 Legacy",
         "address_type": "legacy",
-        "allowed_prefixes": ["xpub"],
+        "allowed_prefixes": ["xpub", "tpub"],
         "is_multisig": False,
         "template_recv": "pkh({key}/0/*)",
         "template_change": "pkh({key}/1/*)",
@@ -60,7 +56,7 @@ WALLET_SPECS = {
         "label": "네스티드 세그윗 (BIP49)",
         "badge": "BIP49 Nested SegWit",
         "address_type": "p2sh-segwit",
-        "allowed_prefixes": ["ypub", "xpub"],
+        "allowed_prefixes": ["ypub", "xpub", "upub", "tpub"],
         "is_multisig": False,
         "template_recv": "sh(wpkh({key}/0/*))",
         "template_change": "sh(wpkh({key}/1/*))",
@@ -69,7 +65,7 @@ WALLET_SPECS = {
         "label": "네이티브 세그윗 (BIP84)",
         "badge": "BIP84 Native SegWit",
         "address_type": "bech32",
-        "allowed_prefixes": ["zpub", "xpub"],
+        "allowed_prefixes": ["zpub", "xpub", "vpub", "tpub"],
         "is_multisig": False,
         "template_recv": "wpkh({key}/0/*)",
         "template_change": "wpkh({key}/1/*)",
@@ -78,7 +74,7 @@ WALLET_SPECS = {
         "label": "탭루트 (BIP86)",
         "badge": "BIP86 Taproot",
         "address_type": "bech32m",
-        "allowed_prefixes": ["xpub"],
+        "allowed_prefixes": ["xpub", "tpub"],
         "is_multisig": False,
         "template_recv": "tr({key}/0/*)",
         "template_change": "tr({key}/1/*)",
@@ -87,7 +83,7 @@ WALLET_SPECS = {
         "label": "다중서명 - 네이티브 세그윗 (BIP48 P2WSH)",
         "badge": "BIP48 P2WSH Multisig",
         "address_type": "bech32",
-        "allowed_prefixes": ["Zpub", "xpub"],
+        "allowed_prefixes": ["Zpub", "xpub", "Vpub", "tpub"],
         "is_multisig": True,
         "template_recv": "wsh(sortedmulti({m},{keys_0}))",
         "template_change": "wsh(sortedmulti({m},{keys_1}))",
@@ -96,7 +92,7 @@ WALLET_SPECS = {
         "label": "다중서명 - 네스티드 세그윗 (BIP48 P2SH-P2WSH)",
         "badge": "BIP48 P2SH-P2WSH Multisig",
         "address_type": "p2sh-segwit",
-        "allowed_prefixes": ["Ypub", "xpub"],
+        "allowed_prefixes": ["Ypub", "xpub", "Upub", "tpub"],
         "is_multisig": True,
         "template_recv": "sh(wsh(sortedmulti({m},{keys_0})))",
         "template_change": "sh(wsh(sortedmulti({m},{keys_1})))",
@@ -105,7 +101,7 @@ WALLET_SPECS = {
         "label": "다중서명 - 레거시 (P2SH)",
         "badge": "P2SH Legacy Multisig",
         "address_type": "legacy",
-        "allowed_prefixes": ["xpub"],
+        "allowed_prefixes": ["xpub", "tpub"],
         "is_multisig": True,
         "template_recv": "sh(sortedmulti({m},{keys_0}))",
         "template_change": "sh(sortedmulti({m},{keys_1}))",
@@ -119,9 +115,10 @@ def base58_decode(s: str) -> bytes:
         if char not in ALPHABET:
             raise ValueError(f"유효하지 않은 Base58 문자입니다: {char}")
         num = num * 58 + ALPHABET.index(char)
-    try:
-        raw = num.to_bytes(82, "big")
-    except OverflowError:
+    raw_body = num.to_bytes((num.bit_length() + 7) // 8, "big") if num else b""
+    pad = len(s) - len(s.lstrip("1"))
+    raw = (b"\x00" * pad) + raw_body
+    if len(raw) != 82:
         raise ValueError("확장 공개키 길이가 올바르지 않습니다.")
     payload, checksum = raw[:-4], raw[-4:]
     expected = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
@@ -132,27 +129,34 @@ def base58_decode(s: str) -> bytes:
 
 def base58_encode_check(payload: bytes) -> str:
     checksum = hashlib.sha256(hashlib.sha256(payload).digest()).digest()[:4]
-    n = int.from_bytes(payload + checksum, "big")
+    full = payload + checksum
+    n = int.from_bytes(full, "big")
     res = ""
     while n > 0:
         n, r = divmod(n, 58)
         res = ALPHABET[r] + res
-    return res
+    pad = len(full) - len(full.lstrip(b"\x00"))
+    return ("1" * pad) + res
 
 
 def convert_to_xpub(ext_key: str) -> Tuple[str, str]:
     """
-    Converts ypub / zpub / Ypub / Zpub / xpub to standard xpub (0x0488b21e).
-    Returns (xpub_str, original_prefix).
+    Converts ypub / zpub / Ypub / Zpub / xpub to standard xpub (0x0488b21e),
+    and upub / vpub / Upub / Vpub / tpub to standard tpub (0x043587cf).
+    Returns (converted_key_str, original_prefix).
     """
     key = ext_key.strip()
     prefix = key[:4]
     if prefix not in SLIP132_PREFIXES:
-        raise ValueError(f"지원하지 않는 공개키 접두사입니다 ({prefix}). xpub, ypub, zpub, Ypub, Zpub만 허용됩니다.")
+        raise ValueError(
+            f"지원하지 않는 공개키 접두사입니다 ({prefix}). "
+            "xpub/ypub/zpub/Ypub/Zpub 또는 tpub/upub/vpub/Upub/Vpub만 허용됩니다."
+        )
     payload = base58_decode(key)
-    if prefix == "xpub":
+    if prefix in ("xpub", "tpub"):
         return key, prefix
-    new_payload = XPUB_VERSION + payload[4:]
+    target_version = TPUB_VERSION if prefix in SLIP132_TESTNET_PREFIXES else XPUB_VERSION
+    new_payload = target_version + payload[4:]
     return base58_encode_check(new_payload), prefix
 
 
@@ -175,28 +179,30 @@ def infer_script_type_from_key(prefix: str, derivation_path: str = "", signer_co
     """
     Infers the most likely script_type from SLIP-132 prefix, derivation path, and signer count.
     """
-    if prefix == "zpub":
+    if prefix in ("zpub", "vpub"):
         return "bip84_native_segwit"
-    if prefix == "ypub":
+    if prefix in ("ypub", "upub"):
         return "bip49_nested_segwit"
-    if prefix == "Zpub":
+    if prefix in ("Zpub", "Vpub"):
         return "bip48_p2wsh_multisig"
-    if prefix == "Ypub":
+    if prefix in ("Ypub", "Upub"):
         return "bip48_p2sh_p2wsh_multisig"
 
     p = (derivation_path or "").strip().lower().replace("'", "h").rstrip("/")
-    if "86h" in p:
+    segs = [s for s in p.split("/") if s and s != "m"]
+    purpose = segs[0] if segs else ""
+    if purpose == "86h":
         return "bip86_taproot"
-    if "84h" in p:
+    if purpose == "84h":
         return "bip84_native_segwit"
-    if "49h" in p:
+    if purpose == "49h":
         return "bip49_nested_segwit"
-    if "44h" in p:
+    if purpose == "44h":
         return "bip44_legacy"
-    if "45h" in p:
+    if purpose == "45h":
         return "legacy_p2sh_multisig"
-    if "48h" in p:
-        if p.endswith("/1h"):
+    if purpose == "48h":
+        if (len(segs) >= 4 and segs[3] == "1h") or (len(segs) < 4 and p.endswith("/1h")):
             return "bip48_p2sh_p2wsh_multisig"
         return "bip48_p2wsh_multisig"
 
@@ -218,6 +224,35 @@ def extract_mfp_from_descriptors(descriptors: List[str]) -> str:
 
 _NET_LOCK = threading.RLock()
 _NET_EPOCH = 1
+_TXINDEX_STATE: Dict[int, bool] = {}
+_IDEMPOTENT_READ_RPCS = frozenset(
+    {
+        "getblockchaininfo",
+        "getbestblockhash",
+        "getblockcount",
+        "getblockhash",
+        "getblockheader",
+        "getindexinfo",
+        "estimatesmartfee",
+        "listwallets",
+        "listwalletdir",
+        "getwalletinfo",
+        "getbalances",
+        "listunspent",
+        "listlockunspent",
+        "listtransactions",
+        "gettransaction",
+        "getrawtransaction",
+        "decoderawtransaction",
+        "listdescriptors",
+        "getdescriptorinfo",
+        "deriveaddresses",
+        "validateaddress",
+        "getaddressinfo",
+        "listreceivedbyaddress",
+        "gettxout",
+    }
+)
 _VALID_HOST_RE = re.compile(r"^[A-Za-z0-9.\-:\[\]]+$")
 
 
@@ -256,6 +291,16 @@ class BitcoinRPC:
     def get_connection_params(self) -> Tuple[str, int, str, str, int]:
         with _NET_LOCK:
             return self.host, self.port, self.user, self.password, _NET_EPOCH
+
+    def _reset_thread_session(self):
+        cur_sess = getattr(self._local, "session", None)
+        if cur_sess is not None:
+            try:
+                cur_sess.close()
+            except Exception:
+                pass
+        self._local.session = None
+        self._local.session_key = None
 
     def _get_thread_session(self, key: Tuple[int, str, int]) -> requests.Session:
         cur_key = getattr(self._local, "session_key", None)
@@ -299,11 +344,22 @@ class BitcoinRPC:
             "method": method,
             "params": params if params is not None else [],
         }
-        sess = self._get_thread_session((snap_epoch, host, port))
-        try:
-            res = sess.post(url, json=payload, auth=(user, password), timeout=timeout)
-        except requests.RequestException as e:
-            raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({host}:{port}): {e}")
+        attempts = 2 if method in _IDEMPOTENT_READ_RPCS else 1
+        res = None
+        for attempt in range(attempts):
+            sess = self._get_thread_session((snap_epoch, host, port))
+            try:
+                res = sess.post(url, json=payload, auth=(user, password), timeout=timeout)
+                break
+            except requests.exceptions.ConnectionError as e:
+                # Stale keep-alive sockets over Tailscale/VPN fail with ConnectionError; reset & retry once
+                self._reset_thread_session()
+                if attempt + 1 < attempts:
+                    continue
+                raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({host}:{port}): {e}")
+            except requests.RequestException as e:
+                self._reset_thread_session()
+                raise BitcoinRPCError(f"Bitcoin Core RPC 연결 실패 ({host}:{port}): {e}")
         try:
             data = res.json()
         except Exception:
@@ -316,6 +372,66 @@ class BitcoinRPC:
             err = data["error"]
             raise BitcoinRPCError(err.get("message", str(err)), err.get("code", -1))
         return data.get("result")
+
+    def call_batch(
+        self,
+        method: str,
+        params_list: List[List[Any]],
+        wallet: Optional[str] = None,
+        timeout: float = 25.0,
+    ) -> List[Any]:
+        """JSON-RPC batch: one HTTP round-trip for many calls of the same method. Per-item errors -> None."""
+        if not params_list:
+            return []
+        snap_host, snap_port, snap_user, snap_pass, snap_epoch = self.get_connection_params()
+        if not snap_host:
+            raise BitcoinRPCError("노드 호스트가 설정되어 있지 않습니다.")
+        url = f"http://{snap_host}:{snap_port}/"
+        if wallet:
+            url += f"wallet/{urllib.parse.quote(wallet, safe='')}"
+        payload = [
+            {"jsonrpc": "1.0", "id": i, "method": method, "params": p}
+            for i, p in enumerate(params_list)
+        ]
+        attempts = 2 if method in _IDEMPOTENT_READ_RPCS else 1
+        data = None
+        for attempt in range(attempts):
+            sess = self._get_thread_session((snap_epoch, snap_host, snap_port))
+            try:
+                res = sess.post(url, json=payload, auth=(snap_user, snap_pass), timeout=timeout)
+                data = res.json()
+                break
+            except requests.exceptions.ConnectionError as e:
+                self._reset_thread_session()
+                if attempt + 1 < attempts:
+                    continue
+                raise BitcoinRPCError(f"Bitcoin Core RPC batch 실패 ({snap_host}:{snap_port}): {e}")
+            except Exception as e:
+                self._reset_thread_session()
+                raise BitcoinRPCError(f"Bitcoin Core RPC batch 실패 ({snap_host}:{snap_port}): {e}")
+        if not isinstance(data, list):
+            raise BitcoinRPCError("Bitcoin Core RPC batch 응답 형식 오류")
+        out: List[Any] = [None] * len(params_list)
+        for item in data:
+            idx = item.get("id")
+            if isinstance(idx, int) and 0 <= idx < len(out) and not item.get("error"):
+                out[idx] = item.get("result")
+        return out
+
+    def has_txindex(self) -> bool:
+        """Checks `getindexinfo` once per network epoch. Unknown -> True (keeps previous behaviour)."""
+        epoch = get_network_epoch()
+        cached = _TXINDEX_STATE.get(epoch)
+        if cached is not None:
+            return cached
+        try:
+            info = self.call("getindexinfo", timeout=5.0) or {}
+            val = "txindex" in info
+        except Exception:
+            return True
+        _TXINDEX_STATE.clear()
+        _TXINDEX_STATE[epoch] = val
+        return val
 
     def detect_wallet_meta_from_node(self, wallet_name: str) -> Dict[str, Any]:
         """
@@ -432,6 +548,67 @@ class ElectrsClient:
             raise RuntimeError(str(data["error"]))
         return data.get("result")
 
+    def call_many(self, method: str, params_list: List[List[Any]], timeout: float = 25.0) -> List[Any]:
+        """Pipelines requests over a single TCP connection in chunks of 20, with sequential fallback."""
+        if not params_list:
+            return []
+        host, port = self.get_connection_params()
+        if not host:
+            raise RuntimeError("Electrs 호스트가 설정되어 있지 않습니다.")
+
+        def _send_chunk(chunk_params: List[List[Any]]) -> List[Any]:
+            payload = "".join(
+                json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p}) + "\n"
+                for i, p in enumerate(chunk_params)
+            )
+            out: List[Any] = [None] * len(chunk_params)
+            received = 0
+            with socket.create_connection((host, port), timeout=timeout) as sock:
+                sock.sendall(payload.encode("utf-8"))
+                buf = b""
+                while received < len(chunk_params):
+                    chunk = sock.recv(65536)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    while b"\n" in buf:
+                        line, buf = buf.split(b"\n", 1)
+                        if not line.strip():
+                            continue
+                        data = json.loads(line.decode("utf-8", errors="replace"))
+                        received += 1
+                        idx = data.get("id")
+                        if isinstance(idx, int) and 0 <= idx < len(out) and not data.get("error"):
+                            out[idx] = data.get("result")
+            if received < len(chunk_params):
+                raise RuntimeError(f"Electrs 응답 누락 ({received}/{len(chunk_params)})")
+            return out
+
+        results: List[Any] = []
+        chunk_size = 20
+        for start in range(0, len(params_list), chunk_size):
+            sub = params_list[start : start + chunk_size]
+            try:
+                results.extend(_send_chunk(sub))
+            except Exception:
+                # Fallback: sequential requests on one connection in case the server rejects pipelining
+                sub_out: List[Any] = []
+                with socket.create_connection((host, port), timeout=timeout) as sock:
+                    buf = b""
+                    for i, p in enumerate(sub):
+                        req_line = json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": p}) + "\n"
+                        sock.sendall(req_line.encode("utf-8"))
+                        while b"\n" not in buf:
+                            chunk = sock.recv(65536)
+                            if not chunk:
+                                raise RuntimeError("Electrs 연결이 응답 없이 종료되었습니다.")
+                            buf += chunk
+                        line, buf = buf.split(b"\n", 1)
+                        data = json.loads(line.decode("utf-8", errors="replace"))
+                        sub_out.append(None if data.get("error") else data.get("result"))
+                results.extend(sub_out)
+        return results
+
     def get_status(
         self,
         host_override: Optional[str] = None,
@@ -443,7 +620,7 @@ class ElectrsClient:
         try:
             header = self.call(
                 "blockchain.headers.subscribe",
-                timeout=4.0,
+                timeout=8.0,
                 host_override=host,
                 port_override=port,
             )
@@ -496,14 +673,15 @@ class ElectrsClient:
         if cached is not None and cached.get("confirmations", 0) >= 1:
             return cached
 
-        # 1. Try Core getrawtransaction
-        try:
-            decoded = rpc.call("getrawtransaction", [txid, True])
-            if decoded and decoded.get("confirmations", 0) >= 1:
-                set_cache(ckey, decoded)
-            return decoded
-        except Exception:
-            pass
+        # 1. Try Core getrawtransaction (skipped when txindex is off: it would fail for confirmed txs)
+        if rpc.has_txindex():
+            try:
+                decoded = rpc.call("getrawtransaction", [txid, True])
+                if decoded and decoded.get("confirmations", 0) >= 1:
+                    set_cache(ckey, decoded)
+                return decoded
+            except Exception:
+                pass
 
         # 2. Try wallet gettransaction if it's an in-wallet transaction
         if wallet:
@@ -624,7 +802,6 @@ def _write_sanitized_env():
             f"RPC_USER={RPC_USER}",
             "RPC_PASS=",
             f"ELECTRS_PORT={ELECTRS_PORT}",
-            f"DEFAULT_WALLET={DEFAULT_WALLET}",
         ]
     try:
         with open(env_path, "w", encoding="utf-8") as f:

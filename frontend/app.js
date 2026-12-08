@@ -150,9 +150,16 @@ let pendingNetworkMode = null;
 let networkAbortController = typeof AbortController !== "undefined" ? new AbortController() : null;
 let statusAbortController = null;
 let isPollingStatus = false;
+let isScanActive = false;
+let consecutiveStatusFailures = 0;
+// Node-load friendly polling: fast only while a blockchain scan runs, paused while the tab is hidden
+const POLL_MS_SCANNING = 8000;
+const POLL_MS_IDLE = 30000;
+const POLL_MS_RETRY = 5000;
 
 function abortNetworkRequests() {
   networkEpoch += 1;
+  consecutiveStatusFailures = 0;
   if (statusAbortController) {
     try { statusAbortController.abort(); } catch (_) {}
     statusAbortController = null;
@@ -501,11 +508,57 @@ function clearDisconnectedWalletState() {
   if (nodesLayer) nodesLayer.innerHTML = "";
 }
 
+function renderPortfolioScanStatusHtml(loaded, scanning) {
+  if (!loaded) {
+    return `<span class="cyber-badge tag-Unknown">언로드 (클릭 시 로드)</span>`;
+  }
+  if (scanning && typeof scanning === "object") {
+    const pct = Math.min(100, Math.max(0, Number(scanning.progress || 0) * 100)).toFixed(1);
+    return `
+      <div style="display:flex;flex-direction:column;gap:4px;min-width:110px;">
+        <span class="cyber-badge badge-yellow">스캔 중 ${pct}%</span>
+        <div style="height:4px;background:var(--bg-input);border:1px solid var(--border-dim);overflow:hidden;">
+          <div style="height:100%;width:${pct}%;background:var(--neon-amber, var(--neon-cyan));transition:width 0.25s ease;"></div>
+        </div>
+      </div>
+    `;
+  }
+  return `<span class="cyber-badge badge-green">완료</span>`;
+}
+
+function syncDashboardWalletScanStatus(walletName, scanning) {
+  if (!walletName) return;
+  const portfolio = state.overview?.portfolio;
+  if (Array.isArray(portfolio)) {
+    const item = portfolio.find((p) => p.name === walletName);
+    if (item) {
+      item.scanning = scanning && typeof scanning === "object" ? scanning : null;
+    }
+  }
+  const tbody = document.getElementById("ov-portfolio-body");
+  if (!tbody) return;
+  const row = Array.from(tbody.querySelectorAll("tr[data-wallet]")).find(
+    (tr) => tr.dataset.wallet === walletName
+  );
+  if (!row) return;
+  const cell = row.querySelector('td[data-role="scan-status"]');
+  if (!cell) return;
+  cell.innerHTML = renderPortfolioScanStatusHtml(true, scanning);
+  window.applyI18n?.(cell);
+}
+
 function updateScanBanner(scanning) {
   const banner = document.getElementById("scan-progress-banner");
   const txt = document.getElementById("scan-progress-text");
   const fill = document.getElementById("scan-progress-fill");
-  if (scanning && typeof scanning === "object") {
+  const activeScanning = !!(scanning && typeof scanning === "object");
+  const otherScanning = Boolean(
+    (state.overview?.portfolio || []).some(
+      (p) => p.name !== state.activeWallet && p.scanning && typeof p.scanning === "object"
+    )
+  );
+  isScanActive = activeScanning || otherScanning;
+  if (activeScanning) {
     const pct = Math.min(100, Math.max(0, Number(scanning.progress || 0) * 100)).toFixed(2);
     const dur = scanning.duration || 0;
     banner.classList.remove("hidden");
@@ -513,6 +566,9 @@ function updateScanBanner(scanning) {
     fill.style.width = `${pct}%`;
   } else {
     banner.classList.add("hidden");
+  }
+  if (state.activeWallet) {
+    syncDashboardWalletScanStatus(state.activeWallet, scanning);
   }
 }
 
@@ -649,6 +705,7 @@ function _markNodeOfflineUI() {
 
 async function loadNodeStatus(opts = {}) {
   const expectedEpoch = opts.expectedEpoch !== undefined ? opts.expectedEpoch : networkEpoch;
+  const isPoll = Boolean(opts.isPoll);
   if (statusAbortController) {
     try { statusAbortController.abort(); } catch (_) {}
   }
@@ -684,6 +741,17 @@ async function loadNodeStatus(opts = {}) {
 
     const coreOk = Boolean(data.core?.connected);
     const electrsOk = Boolean(data.electrs?.connected);
+    const hasLoadedWallet = Boolean(state.activeWallet || (state.wallets && state.wallets.length > 0));
+    if (!coreOk && isPoll && hasLoadedWallet && consecutiveStatusFailures < 1) {
+      // Tolerate a single transient VPN/scan timeout without wiping the wallet selector
+      consecutiveStatusFailures += 1;
+      led.className = "led-dot warn";
+      const pill = document.getElementById("node-status-pill");
+      if (pill) pill.title = "노드 응답 지연 — 5초 후 재확인 중...";
+      return false;
+    }
+    consecutiveStatusFailures = coreOk ? 0 : consecutiveStatusFailures + 1;
+
     led.className = "led-dot " + (coreOk && electrsOk ? "online" : coreOk ? "warn" : "");
     statusTxt.textContent = "Core · Electrs";
     const pill = document.getElementById("node-status-pill");
@@ -722,6 +790,16 @@ async function loadNodeStatus(opts = {}) {
       return false;
     }
     console.warn("Node status check failed:", e);
+    const hasLoadedWallet = Boolean(state.activeWallet || (state.wallets && state.wallets.length > 0));
+    if (isPoll && hasLoadedWallet && consecutiveStatusFailures < 1) {
+      consecutiveStatusFailures += 1;
+      const led = document.getElementById("node-led");
+      if (led) led.className = "led-dot warn";
+      const pill = document.getElementById("node-status-pill");
+      if (pill) pill.title = "노드 응답 지연 — 5초 후 재확인 중...";
+      return false;
+    }
+    consecutiveStatusFailures += 1;
     _markNodeOfflineUI();
     clearDisconnectedWalletState();
     return false;
@@ -846,6 +924,7 @@ async function loadOverview() {
         portfolio.forEach((pw) => {
           const isCurrent = pw.name === state.activeWallet;
           const tr = document.createElement("tr");
+          tr.dataset.wallet = pw.name;
           tr.style.cursor = "pointer";
           if (isCurrent) {
             tr.style.background = "rgba(0, 240, 255, 0.08)";
@@ -858,13 +937,7 @@ async function loadOverview() {
             }
           };
 
-          let scanHtml = `<span class="cyber-badge badge-green">완료</span>`;
-          if (!pw.loaded) {
-            scanHtml = `<span class="cyber-badge tag-Unknown">언로드 (클릭 시 로드)</span>`;
-          } else if (pw.scanning) {
-            const pct = Math.min(100, Math.max(0, Number(pw.scanning.progress || 0) * 100)).toFixed(1);
-            scanHtml = `<span class="cyber-badge badge-yellow">스캔 중 ${pct}%</span>`;
-          }
+          const scanHtml = renderPortfolioScanStatusHtml(pw.loaded, pw.scanning);
 
           tr.innerHTML = `
             <td class="mono" style="font-weight:700;">
@@ -882,10 +955,15 @@ async function loadOverview() {
               </div>
             </td>
             <td class="mono">${pw.loaded ? `${pw.utxo_count}개` : "-"}</td>
-            <td>${scanHtml}</td>
+            <td data-role="scan-status">${scanHtml}</td>
           `;
           tbody.appendChild(tr);
         });
+        const anyScanning = portfolio.some((p) => p.scanning && typeof p.scanning === "object");
+        if (anyScanning && !isScanActive) {
+          isScanActive = true;
+          window.rescheduleNodeStatusPoll?.();
+        }
       }
     }
   } catch (e) {
@@ -1337,7 +1415,7 @@ async function selectReceiveAddressForQr(address, tag = "Non-KYC", memo = "", de
   const badge = document.getElementById("rec-current-tag-badge");
   badge.className = `cyber-badge tag-${tag || "Unknown"}`;
   badge.textContent = tag || "Unknown";
-  if (memo) document.getElementById("rec-memo-input").value = memo;
+  document.getElementById("rec-memo-input").value = memo || "";
   await refreshReceiveQr();
 }
 
@@ -3033,8 +3111,8 @@ async function createUnsignedPsbt() {
 
   const amtUnit = document.getElementById("psbt-amount-unit")?.value || "SATS";
   const amountSats = amtUnit === "SATS" ? Math.round(rawAmt) : Math.round(rawAmt * 100_000_000);
-  if (!sendMax && amountSats <= 546) {
-    showToast("송금 금액은 546 sats를 초과해야 합니다.", true);
+  if (!sendMax && amountSats < 294) {
+    showToast("송금 금액은 최소 더스트 한도(294 sats) 이상이어야 합니다.", true);
     return;
   }
 
@@ -3337,7 +3415,7 @@ function renderNewWalletSigners() {
           <button type="button" class="cyber-btn sm" onclick="startQrScanner(${idx})">QR 스캔</button>
           <button type="button" class="cyber-btn sm" onclick="triggerQrImage(${idx})">QR 이미지</button>
           ${
-            isMulti && state.newWalletSigners.length > 2
+            isMulti || Boolean(s.key || s.fingerprint || s.derivation_path)
               ? `<button type="button" class="cyber-btn sm crimson" onclick="removeSignerRow(${idx})">삭제</button>`
               : ""
           }
@@ -3362,7 +3440,23 @@ function renderNewWalletSigners() {
 
 window.removeSignerRow = function (idx) {
   state.newWalletSigners.splice(idx, 1);
+  if (state.newWalletSigners.length === 0) {
+    state.newWalletSigners.push({ key: "", fingerprint: "", derivation_path: "" });
+  }
+  const st = document.getElementById("nw-script-type").value;
+  const hasAnyContent = state.newWalletSigners.some(
+    (s) => Boolean((s.key || "").trim() || (s.fingerprint || "").trim() || (s.derivation_path || "").trim())
+  );
+  if (st === "auto" && !hasAnyContent) {
+    state.autoDetectedMultisig = false;
+    state.newWalletSigners = [{ key: "", fingerprint: "", derivation_path: "" }];
+    document.getElementById("nw-auto-detected-info")?.classList.add("hidden");
+    document.getElementById("nw-prefix-warning")?.classList.add("hidden");
+  }
   renderNewWalletSigners();
+  if (state.newWalletSigners[0]?.key) {
+    updateSignerField(0, "key", state.newWalletSigners[0].key);
+  }
 };
 
 let qrStream = null;
@@ -3581,7 +3675,7 @@ async function submitCreateNewWallet() {
   const name = document.getElementById("nw-name").value.trim();
   const st = document.getElementById("nw-script-type").value;
   const mReq = parseInt(document.getElementById("nw-m-required").value || "1", 10);
-  const scanRadio = document.querySelector("input[name='nw-scan-mode']:checked")?.value || "now";
+  const scanRadio = document.querySelector("input[name='nw-scan-mode']:checked")?.value || "zero";
 
   let scanMode = "now";
   let scanTs = 0;
@@ -3622,10 +3716,21 @@ async function submitCreateNewWallet() {
     });
 
     document.getElementById("modal-new-wallet").classList.add("hidden");
+    const opt = res.scan_optimization || {};
+    let scanNote = "";
+    if (opt.optimized && opt.first_use_height === null) {
+      scanNote = " (과거 거래 없음 — 즉시 완료)";
+    } else if (opt.optimized && opt.first_use_height) {
+      scanNote = ` (블록 #${Number(opt.first_use_height).toLocaleString()}부터 자동 스캔)`;
+    }
     if (res.attached_existing) {
-      showToast(`[VAULT_ATTACHED] 기존 노드 지갑 '${name}' 즉시 연결 완료`);
+      showToast(`[VAULT_ATTACHED] 기존 노드 지갑 '${name}' 즉시 연결 완료${scanNote}`);
     } else {
-      showToast(`[VAULT_CREATED] 워치온리 지갑 '${name}' 등록 완료`);
+      showToast(`[VAULT_CREATED] 워치온리 지갑 '${name}' 등록 완료${scanNote}`);
+    }
+    if (res.scanning_in_background) {
+      isScanActive = true;
+      window.rescheduleNodeStatusPoll?.();
     }
     await loadWallets(res.wallet?.name || name);
     renderManageWalletsList();
@@ -3732,13 +3837,21 @@ window.rescanWalletFromManager = async function (walletName, displayName) {
   if (input === null) return;
   const startHeight = Math.max(0, parseInt(input.trim() || "0", 10) || 0);
   try {
-    await apiCall(`/api/wallets/${encodeURIComponent(walletName)}/rescan`, {
+    const res = await apiCall(`/api/wallets/${encodeURIComponent(walletName)}/rescan`, {
       method: "POST",
       body: JSON.stringify({ start_height: startHeight }),
     });
     document.getElementById("modal-manage-wallets").classList.add("hidden");
-    showToast(`[RESCAN_STARTED] 블록 #${startHeight.toLocaleString()}부터 재스캔을 시작했습니다.`);
+    if (res && res.skipped) {
+      showToast("[RESCAN_SKIPPED] Electrs 기록상 이 지갑 주소의 거래가 없어 재스캔이 필요하지 않습니다.");
+      return;
+    }
+    const realStart = Number(res?.start_height ?? startHeight);
+    const optNote = res?.optimized ? " (첫 사용 블록으로 자동 조정)" : "";
+    showToast(`[RESCAN_STARTED] 블록 #${realStart.toLocaleString()}부터 재스캔을 시작했습니다.${optNote}`);
     if (walletName === state.activeWallet) {
+      isScanActive = true;
+      window.rescheduleNodeStatusPoll?.();
       const st = await apiCall(`/api/wallets/${encodeURIComponent(walletName)}/status`).catch(() => null);
       if (st) updateScanBanner(st.scanning);
     }
@@ -4280,7 +4393,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       }, 250);
     }
   });
-  document.getElementById("btn-inspect-psbt")?.addEventListener("click", inspectAndCombineSignedPsbts);
 
   // STEP 01 Recipient Address / BIP21 QR Scanner
   let recQrStream = null;
@@ -4305,13 +4417,30 @@ document.addEventListener("DOMContentLoaded", async () => {
     let addr = clean;
     let btcAmt = null;
     if (clean.toLowerCase().startsWith("bitcoin:")) {
-      const rest = clean.slice(8);
+      const rest = clean.slice(8).replace(/^\/+/, "");
       const qIdx = rest.indexOf("?");
       addr = (qIdx >= 0 ? rest.slice(0, qIdx) : rest).trim();
       if (qIdx >= 0) {
         const params = new URLSearchParams(rest.slice(qIdx + 1));
-        const aVal = parseFloat(params.get("amount") || "");
-        if (!isNaN(aVal) && aVal > 0) btcAmt = aVal;
+        for (const k of params.keys()) {
+          if (k.toLowerCase().startsWith("req-")) {
+            showToast(`지원하지 않는 BIP-21 필수 파라미터(${k})가 포함되어 있습니다.`, true);
+            return;
+          }
+        }
+        const rawAmt = (params.get("amount") || "").trim();
+        if (rawAmt) {
+          if (!/^\d+(\.\d{1,8})?$/.test(rawAmt)) {
+            showToast("BIP-21 QR의 금액 형식이 올바르지 않습니다.", true);
+            return;
+          }
+          const aVal = parseFloat(rawAmt);
+          if (aVal <= 0 || aVal > 21000000) {
+            showToast("BIP-21 QR의 금액 범위가 올바르지 않습니다.", true);
+            return;
+          }
+          btcAmt = aVal;
+        }
       }
     }
     const recEl = document.getElementById("psbt-recipient");
@@ -4472,16 +4601,6 @@ document.addEventListener("DOMContentLoaded", async () => {
       showToast(`PSBT QR 이미지 인식 실패: ${err.message}`, true);
     }
   });
-  document.getElementById("btn-clear-signed-psbt")?.addEventListener("click", () => {
-    state.collectedSignedPsbts = [];
-    state.inspectedPsbt = null;
-    document.getElementById("psbt-signed-input").value = "";
-    document.getElementById("psbt-file-input").value = "";
-    const fnEl = document.getElementById("psbt-file-name");
-    if (fnEl) fnEl.textContent = "선택된 파일 없음";
-    document.getElementById("psbt-sig-progress-badge").textContent = "대기 중";
-    document.getElementById("psbt-broadcast-box").classList.add("hidden");
-  });
   document.getElementById("btn-broadcast-psbt").addEventListener("click", broadcastFinalPsbt);
 
   // New Wallet Modal listeners
@@ -4497,7 +4616,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("nw-recv-desc").value = "";
     document.getElementById("nw-change-desc").value = "";
     document.querySelectorAll("input[name='nw-scan-mode']").forEach((r) => {
-      r.checked = r.value === "now";
+      r.checked = r.value === "zero";
     });
     document.getElementById("nw-date-picker-box")?.classList.add("hidden");
     const dateInp = document.getElementById("nw-scan-date");
@@ -4595,31 +4714,76 @@ document.addEventListener("DOMContentLoaded", async () => {
   }
 
   // Periodic background status, reconnect recovery & scan progress check (non-overlapping)
-  function scheduleNodeStatusPoll() {
-    setTimeout(async () => {
-      if (!state.vaultLocked && !isSwitchingNetwork && !isPollingStatus) {
-        isPollingStatus = true;
-        const pollEpoch = networkEpoch;
-        try {
-          const coreOk = await loadNodeStatus({ expectedEpoch: pollEpoch });
-          if (pollEpoch === networkEpoch && !isSwitchingNetwork) {
-            if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
-              await loadWallets(null, { expectedEpoch: pollEpoch });
-            } else if (coreOk && state.activeWallet) {
-              try {
-                const st = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/status`);
-                if (pollEpoch === networkEpoch) {
-                  updateScanBanner(st.scanning);
+  let pollTimer = null;
+  async function runNodeStatusPoll() {
+    if (document.hidden || state.vaultLocked || isSwitchingNetwork || isPollingStatus) return;
+    isPollingStatus = true;
+    const pollEpoch = networkEpoch;
+    try {
+      const coreOk = await loadNodeStatus({ expectedEpoch: pollEpoch, isPoll: true });
+      if (pollEpoch === networkEpoch && !isSwitchingNetwork) {
+        if (coreOk && (!state.activeWallet || !hasWalletSelectorOptions())) {
+          await loadWallets(null, { expectedEpoch: pollEpoch });
+        } else if (coreOk && state.activeWallet) {
+          const portfolioList = state.overview?.portfolio || [];
+          const otherScanning = portfolioList.filter(
+            (p) => p.name !== state.activeWallet && p.scanning && typeof p.scanning === "object"
+          );
+          const prevActiveScanning =
+            Boolean(portfolioList.find((p) => p.name === state.activeWallet)?.scanning) ||
+            (isScanActive && otherScanning.length === 0);
+          let scanJustFinished = false;
+          let activeScanNow = prevActiveScanning;
+          try {
+            const st = await apiCall(`/api/wallets/${encodeURIComponent(state.activeWallet)}/status`);
+            if (pollEpoch === networkEpoch) {
+              activeScanNow = Boolean(st.scanning && typeof st.scanning === "object");
+              updateScanBanner(st.scanning);
+              if (prevActiveScanning && !activeScanNow) {
+                scanJustFinished = true;
+              }
+            }
+          } catch (_) {}
+          for (const pw of otherScanning) {
+            if (pollEpoch !== networkEpoch) break;
+            try {
+              const otherSt = await apiCall(`/api/wallets/${encodeURIComponent(pw.name)}/status`);
+              if (pollEpoch === networkEpoch) {
+                syncDashboardWalletScanStatus(pw.name, otherSt.scanning);
+                if (!(otherSt.scanning && typeof otherSt.scanning === "object")) {
+                  scanJustFinished = true;
                 }
-              } catch (_) {}
+              }
+            } catch (_) {}
+          }
+          if (pollEpoch === networkEpoch) {
+            isScanActive =
+              activeScanNow ||
+              Boolean((state.overview?.portfolio || []).some((p) => p.scanning && typeof p.scanning === "object"));
+            if (scanJustFinished) {
+              if (state.activeTab === "overview") await loadOverview();
+              else if (["transactions", "utxos", "flow"].includes(state.activeTab)) await switchTab(state.activeTab);
             }
           }
-        } finally {
-          isPollingStatus = false;
         }
       }
-      scheduleNodeStatusPoll();
-    }, 8000);
+    } finally {
+      isPollingStatus = false;
+    }
   }
+  function scheduleNodeStatusPoll() {
+    clearTimeout(pollTimer);
+    pollTimer = setTimeout(async () => {
+      await runNodeStatusPoll();
+      scheduleNodeStatusPoll();
+    }, consecutiveStatusFailures > 0 ? POLL_MS_RETRY : (isScanActive ? POLL_MS_SCANNING : POLL_MS_IDLE));
+  }
+  window.rescheduleNodeStatusPoll = scheduleNodeStatusPoll;
+  document.addEventListener("visibilitychange", async () => {
+    if (!document.hidden) {
+      await runNodeStatusPoll();
+      scheduleNodeStatusPoll();
+    }
+  });
   scheduleNodeStatusPoll();
 });
